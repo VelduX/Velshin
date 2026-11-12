@@ -44,6 +44,7 @@ LIKELY_BACKUP = ROOT / "data" / "likely-backup.json"
 BACKUP_DIR = ROOT / "data" / "backups"
 BACKUP_DAYS = 7
 BACKUP_MIRROR_SECONDS = 60
+BACKUP_PUSH_SECONDS = 600  # to GitHub at most this often, while the marks keep changing
 UPDATE_FIRST_SECONDS, UPDATE_EVERY_SECONDS = 20, 6 * 3600
 backup_state = {"folders": [], "time": 0}  # where the marks were last copied off this disk
 HOYOLAB_FILE = ROOT / "hoyolab.json"
@@ -205,9 +206,11 @@ def backup_progress(reason=None):
 
 
 def keep_backups():
-    """Copies the marks off this disk a minute at most after they change, and the program once per start."""
+    """Copies the marks off this disk a minute at most after they change, to GitHub every ten minutes at most,
+    and the program once per start."""
     backup.mirror_program(ROOT)
-    mirrored = None
+    mirrored = pushed = None
+    next_push = 0
     while True:
         with lock:
             rev = store["rev"]
@@ -215,6 +218,11 @@ def keep_backups():
             reached = backup.mirror_progress(ROOT, PROGRESS_FILE)
             backup_state.update(folders=reached, time=time.time())
             mirrored = rev
+        if rev != pushed and time.time() >= next_push and PROGRESS_FILE.exists():
+            next_push = time.time() + BACKUP_PUSH_SECONDS
+            if backup.push_marks(ROOT, PROGRESS_FILE):  # a failure (no internet) is tried again next time
+                pushed = rev
+                backup_state.update(github=time.time())
         time.sleep(BACKUP_MIRROR_SECONDS)
 
 

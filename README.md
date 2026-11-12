@@ -12,11 +12,11 @@ Masaüstündeki **VelShin** kısayolu ya da `baslat.bat` programı kendi pencere
 
 ## Kurulum ve güncelleme
 
-Program gizli bir GitHub deposunda durur; yalnızca davet edilen GitHub hesapları indirebilir. Python ve [Git](https://git-scm.com/download/win) kurulu olmalı. Bir klasörde `git clone <depo adresi>` çalıştır (ilk seferde GitHub girişi için tarayıcı açılır), sonra klasörde `python -m pip install -r requirements.txt` ve `baslat.bat`. Böyle indirilen kopya açılıştan 20 saniye sonra ve sonra her 6 saatte bir yeni sürüme bakar, varsa indirir ve "Yeni sürüm indirildi" der; yeniden başlatınca geçerli olur. Kopyada elle değiştirilmiş dosya varsa güncelleme ona dokunmaz. ZIP olarak indirilen kopya kendiliğinden güncellenmez.
+Kaynak kod gizli bir GitHub deposunda (`VelduX/Velshin`) durur ve yalnızca yedek içindir; kimse davet edilmez, kod paylaşılmaz. Yeni bir bilgisayarda: Python ve [Git](https://git-scm.com/download/win) kur, `git clone https://github.com/VelduX/Velshin.git` (ilk seferde GitHub girişi için tarayıcı açılır), klasörde `python -m pip install -r requirements.txt`, sonra `baslat.bat`. Böyle indirilen kopya açılıştan 20 saniye sonra ve her 6 saatte bir yeni sürüme bakar, varsa indirir ve "Yeni sürüm indirildi" der; yeniden başlatınca geçerli olur. Kopyada elle değiştirilmiş dosya varsa güncelleme ona dokunmaz.
 
 ## Yedek
 
-İşaretler `progress.json` dosyasında durur; GitHub'a gitmez. Her değişiklikten en geç bir dakika sonra başka bir diske (`D:\VelShin Yedek`) ve OneDrive klasörüne (`VelShin Yedek`) kopyalanır, günlük kopyalar 60 gün saklanır. OneDrive açık ve oturum açılmışsa bu kopya buluta da gider. Geri yükleme adımları yedek klasöründeki `OKU.txt` dosyasında. HoYoLAB girişi (`hoyolab.json`) güvenlik için yedeklenmez.
+İşaretler `progress.json` dosyasında durur. Her değişiklikten en geç bir dakika sonra başka bir diske (`D:\VelShin Yedek`) kopyalanır, günlük kopyalar 60 gün saklanır. Ayrıca en geç on dakikada bir gizli deponun `yedek` dalına gönderilir; her gönderim ayrı bir sürüm olarak kalır. Yeni bir bilgisayarda `git clone -b yedek https://github.com/VelduX/Velshin.git velshin-yedek` ile indirip içindeki `progress.json`'u program klasörüne koy. Geri yükleme adımları D: yedeğindeki `OKU.txt` dosyasında da var. HoYoLAB girişi (`hoyolab.json`) güvenlik için yedeklenmez.
 
 ## Hızlı başlangıç
 
