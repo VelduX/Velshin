@@ -1,0 +1,1133 @@
+"""Finds the player on the map by matching the on-screen minimap against the official map.
+
+Only reads the screen area of the minimap while the game window is visible. It never touches
+the game process or its memory and never sends input.
+"""
+import ctypes
+import json
+import threading
+import time
+from ctypes import wintypes
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+MINIMAP_SIZE_1080P = 212
+MINIMAP_LEFT_1080P, MINIMAP_TOP_1080P = 62, 19
+VISIBLE_SIZE_1080P = 176
+UNITS_PER_MINIMAP_PIXEL = 1.667  # measured on real captures
+CITY_ZOOM = 3  # the game enlarges the minimap this much inside cities
+COARSE_SCALE, FINE_SCALE = 4, 2  # map units per mosaic pixel
+LAYER_SCALE = 2  # map units per pixel of the underground floors and the separate maps
+LAYER_ZOOMS = (1, 2)  # Fontaine's lake bed shows at the normal minimap size, caves twice as large
+LAYER_PAD = 80  # pixels of black around a floor, so the minimap still fits at its edge
+LAYER_MARGIN = 150  # map units around a floor where it is still tried
+LAYER_SWITCH_LEAD = 0.05  # another layer must beat the current one by this much
+LAYER_SURE_SCORE, LAYER_MIN_LEAD = 0.75, 0.1  # real floors scored 0.65-0.92 and led other floors by 0.17 or more
+SURFACE_MAP = 2  # Teyvat; floors lie inside it, the separate maps have their own coordinates
+LAYER_SCAN_SECONDS = 0.15  # per tick; a whole scan at half detail takes about 2 s, so it is spread over ticks
+LAYER_CANDIDATES = 5  # layers whose best spot is checked again at full detail
+LAYER_REFINE_REACH = 300  # map units; the player moves while the scan runs
+
+MIN_LEAD = 0.05  # the best spot must beat the runner-up by this much, or it may be chance
+GLOBAL_MIN_SCORE = 0.62
+SURE_SCORE = 0.7  # a global match this good needs no second frame to confirm it
+# The lead decides: real city locks lead by 0.36 or more, wrong ones by 0.03 even at a score of 0.97.
+CITY_MIN_SCORE, CITY_MIN_LEAD = 0.65, 0.2
+CITY_SWITCH_LEAD = 0.1  # entering city zoom needs a clear best spot; staying in it does not
+DOUBT_SCORE = 0.72  # a real lock scores above 0.8 on clean frames
+CITY_DOUBT_SCORE = 0.85  # some real cities score under this, so city rechecks stay rare
+CITY_RECHECK_PAUSE = 30
+DOUBT_TICKS = 10  # weak matches in a row before the whole map is searched again
+SURE_LEAD = 0.1
+JUMP_UNITS = 150
+JUMP_CHECK_UNITS = 120  # farther than a player moves between frames
+JUMP_SURE_SCORE = 0.75  # real teleports scored 0.75-0.94 on arrival
+JUMP_AGREE_UNITS = 60
+JUMP_CONFIRM_SECONDS = 0.8
+JUMP_RECORD_LIMIT = 30
+LOST_RECORD_LIMIT = 30  # minimaps kept from the moments tracking was lost in play, newest kept
+CITY_CANDIDATES = 6
+LOCAL_MIN_SCORE = 0.6  # below this a near match may be a wrong lock, so it does not count
+LOCAL_REACH = 180  # map units the player can move between frames
+# A weak match still holds when it is near and far ahead of any other spot: measured 2026-11-04, bright grass seen
+# through the minimap's edge dropped real locks to 0.48-0.59 while they led by 0.21+; of 3960 searches in wrong
+# places, 0.03% passed this, against 5% that pass LOCAL_MIN_SCORE alone
+LOCAL_KEEP_SCORE, LOCAL_KEEP_LEAD, LOCAL_KEEP_UNITS = 0.42, 0.15, 40
+MIN_DETAIL = 7  # flat minimaps (open sea) match everywhere
+ICON_SATURATION, ICON_BRIGHTNESS, ICON_SHADOW = 22, 225, 35
+ARROW_HUE = (88, 105)
+OVERLAY_BADGE_1080P = 12  # radius ignored around each pin the overlay drew on the minimap
+LOST_AFTER_MISSES = 2
+RESUME_GRACE = 2.0  # seconds after a menu closes; the minimap fades back in and matches poorly
+RESUME_WAYPOINT_EVERY = 0.75
+HUD_MIN_SCORE = 0.6  # Paimon's icon scores above 0.88 in play and below 0.11 in menus
+HUD_REFERENCE_FRAME = 283  # size of the minimap capture paimon.png was taken from
+HUD_BRIGHT = 200
+WAYPOINT_MIN_SCORE, WAYPOINT_MIN_LEAD = 0.72, 0.08
+WAYPOINT_SLACK = 64  # map units a teleport can land away from its waypoint
+GLOBAL_PAUSE = 4  # seconds of rest between whole-map searches, which are heavy
+TICK_SECONDS = 0.05
+GAME_TITLES = ("Genshin Impact", "原神")
+MAP_CHECK_SECONDS, MAP_SETTLE_SECONDS = 5, 3
+GA_ROOT = 2
+
+BIGMAP_WIDTH = 1280  # the opened map is matched at this width, whatever the screen
+BIGMAP_TILE = 512  # mosaic pixels per tile of map features
+BIGMAP_TILE_LIMIT = 300  # tiles kept per map image, about 30 MB for the sharp mosaic
+BIGMAP_BLACK = 6  # darker mosaic pixels lie outside the map
+BIGMAP_FEATURES = 2500
+BIGMAP_RATIO = 0.8
+BIGMAP_RANSAC_UNITS = 3
+BIGMAP_MIN_INLIERS, BIGMAP_SURE_INLIERS, BIGMAP_GLOBAL_INLIERS = 12, 40, 25  # real matches: 40-800, wrong ones under 22
+BIGMAP_SCALES = (0.25, 6)  # map units per work pixel; the game zooms between about 0.64 and 3.85
+BIGMAP_START_SCALE = 2
+BIGMAP_FINE_BELOW = 1.5  # zoomed in further than this, the sharp mosaic matches better
+BIGMAP_REACH = 0.75  # screen widths searched around the last view, half of it a margin for a drag
+BIGMAP_PANELS = ((0, 0, 0.2, 0.3), (0.5, 0, 1, 0.08), (0.94, 0, 1, 1), (0, 0, 0.04, 1), (0.78, 0.88, 1, 1), (0, 0.88, 0.06, 1))
+BIGMAP_RETRY = 1.0  # seconds before a full match is tried again on a picture without a map, such as the inventory
+BIGMAP_FLOW_AREA = (0.2, 0.2, 0.8, 0.8)  # share of the window followed every frame: 13 ms to capture at 1440p, the whole 43 ms
+BIGMAP_LK = {"winSize": (15, 15), "maxLevel": 3, "criteria": (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 30, 0.01)}
+BIGMAP_FLOW_POINTS, BIGMAP_REFILL_BELOW, BIGMAP_FLOW_MIN = 200, 150, 30
+BIGMAP_POINT_GAP = 12  # flow pixels between points
+BIGMAP_BACK_ERROR = 1  # flow pixels a point may miss its start by when followed back
+BIGMAP_FLOW_SLACK = 2  # window pixels a point may sit off the fitted zoom and offset
+BIGMAP_CHECK_SECONDS = 0.5  # full match against drift while the map moves
+BIGMAP_DRIFT_PIXELS = 1  # window pixels of drift worth correcting
+# A weak full match may only nudge a map the flow already follows: on the Frost Moon's art, a grid of equal squares,
+# weak matches land a square off and the icons jumped back and forth with every check (2026-11-05)
+BIGMAP_WEAK_DRIFT_PIXELS = 6
+BIGMAP_STILL_PIXELS = 0.5
+BIGMAP_HISTORY = 120  # frames of fits kept for a late full match
+BIGMAP_TICK_SECONDS = 0.02  # while the opened map is followed: measured 2026-11-04, 20 updates a second drew the icons
+# in 50 px steps on a fast drag and let the flow lose the map on a fling
+BIGMAP_LOST_HINT_SECONDS = 5  # a map lost this recently is searched for where it was, not around the player
+# the game's side panels (a waypoint, the region list) slide over the right of the map with a straight
+# left edge from top to bottom; nothing in the map art is that straight
+COVER_SECONDS = 0.1
+COVER_ROW_STEP = 6
+COVER_JUMP = 45  # summed color change across 4 pixels
+COVER_SHARE = 0.85  # of the rows that must show the edge in the same column
+
+PROMPT_COLUMN = (0.585, 0.66)  # share of the width where the interaction icon always sits
+PROMPT_ROWS = (0.15, 0.85)
+PROMPT_WORK_SCALE = 0.6  # at 1440p
+PROMPT_ICON_HEIGHT = 1440  # screen height the icon picture was taken at
+PROMPT_MIN_SCORE = 0.72  # the icon scores 0.99, every other prompt recorded so far below 0.59
+PROMPT_NEAR_SECONDS = 0.015  # spamming the key opens a chest the moment its prompt appears
+PROMPT_IDLE_SECONDS = 0.2
+
+cv2.setNumThreads(2)  # keeps searches from stealing frames from the game
+
+
+def template_size(units_per_pixel, mosaic_scale):
+    return int(round(VISIBLE_SIZE_1080P * units_per_pixel / mosaic_scale)) | 1
+
+
+def build_mask(size):
+    mask = np.zeros((size, size), np.uint8)
+    center = size // 2
+    cv2.circle(mask, (center, center), center - 1, 255, -1)
+    cv2.circle(mask, (center, center), max(size // 8, 2), 0, -1)  # the player's arrow
+    return mask
+
+
+def icon_pixels(crop):
+    """Marks the white and black pins and the arrow drawn over the map."""
+    hue, saturation, value = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
+    pale = (saturation < ICON_SATURATION) & (value > ICON_BRIGHTNESS)
+    arrow = (hue > ARROW_HUE[0]) & (hue < ARROW_HUE[1]) & (saturation > 150) & (value > 200)
+    marked = (pale | (value < ICON_SHADOW) | arrow).astype(np.uint8)
+    return cv2.dilate(marked, np.ones((5, 5), np.uint8)) * 255
+
+
+class HudCheck:
+    """Paimon's icon is only on screen during play: not in menus, the map or loading screens."""
+
+    def __init__(self, path):
+        self.reference = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        bright = (self.reference > HUD_BRIGHT).astype(np.uint8)
+        self.mask = cv2.dilate(bright, np.ones((3, 3), np.uint8)) * 255
+
+    def visible(self, minimap_bgr):
+        height, width = self.reference.shape
+        ratio = minimap_bgr.shape[0] / HUD_REFERENCE_FRAME
+        patch = minimap_bgr[0:round(height * ratio), 0:round(width * ratio)]
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+        gray = cv2.resize(gray, (width, height), interpolation=cv2.INTER_AREA)
+        score = cv2.matchTemplate(gray, self.reference, cv2.TM_CCOEFF_NORMED, mask=self.mask)[0, 0]
+        return bool(np.nan_to_num(score, nan=-1) >= HUD_MIN_SCORE)
+
+
+def refine_peak(scores, peak):
+    """Fits a curve through the neighbours of a peak, which removes the jitter of whole pixels."""
+    x, y = peak
+    offset = [0.0, 0.0]
+    if 0 < x < scores.shape[1] - 1:
+        left, middle, right = scores[y, x - 1], scores[y, x], scores[y, x + 1]
+        if (bend := left - 2 * middle + right) < 0:
+            offset[0] = float(np.clip((left - right) / (2 * bend), -0.5, 0.5))
+    if 0 < y < scores.shape[0] - 1:
+        above, middle, below = scores[y - 1, x], scores[y, x], scores[y + 1, x]
+        if (bend := above - 2 * middle + below) < 0:
+            offset[1] = float(np.clip((above - below) / (2 * bend), -0.5, 0.5))
+    return x + offset[0], y + offset[1]
+
+
+class ChestPrompt:
+    """Sees the chest emblem of the game's interaction prompt, whatever the language."""
+
+    def __init__(self, path):
+        self.icon = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+        self.height = None
+        self.template = None
+
+    def region(self, client):
+        left, top, width, height = client
+        return {
+            "left": left + int(width * PROMPT_COLUMN[0]),
+            "top": top + int(height * PROMPT_ROWS[0]),
+            "width": int(width * (PROMPT_COLUMN[1] - PROMPT_COLUMN[0])),
+            "height": int(height * (PROMPT_ROWS[1] - PROMPT_ROWS[0])),
+        }
+
+    def score(self, area_bgr, screen_height):
+        work = PROMPT_WORK_SCALE * PROMPT_ICON_HEIGHT / screen_height
+        if screen_height != self.height:
+            self.height = screen_height
+            size = PROMPT_WORK_SCALE
+            self.template = cv2.resize(self.icon, None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(area_bgr, cv2.COLOR_BGR2GRAY)
+        small = cv2.resize(gray, None, fx=work, fy=work, interpolation=cv2.INTER_AREA)
+        return float(cv2.minMaxLoc(cv2.matchTemplate(small, self.template, cv2.TM_CCOEFF_NORMED))[1])
+
+
+def score_map(area, template, mask):
+    scores = cv2.matchTemplate(area, template, cv2.TM_CCOEFF_NORMED, mask=mask)
+    scores = np.nan_to_num(scores, nan=-1, posinf=-1, neginf=-1)
+    scores[scores > 1.01] = -1  # flat black around a floor divides by almost nothing
+    return scores
+
+
+class Layer:
+    """An underground floor inside Teyvat, or a separate map such as the Chasm's mines."""
+
+    def __init__(self, entry, image):
+        self.map, self.floor = entry["map"], entry["floor"]
+        self.zooms = tuple(entry["zooms"]) if entry.get("zooms") else None  # how much closer its minimap is, when known
+        self.image = cv2.copyMakeBorder(image, LAYER_PAD, LAYER_PAD, LAYER_PAD, LAYER_PAD, cv2.BORDER_CONSTANT, value=0)
+        self.left = entry["left"] - LAYER_PAD * LAYER_SCALE
+        self.top = entry["top"] - LAYER_PAD * LAYER_SCALE
+        self.right = self.left + self.image.shape[1] * LAYER_SCALE
+        self.bottom = self.top + self.image.shape[0] * LAYER_SCALE
+        self.small = cv2.resize(self.image, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)  # for the scan
+
+    def covers(self, spot):
+        return (self.left - LAYER_MARGIN < spot[0] < self.right + LAYER_MARGIN
+                and self.top - LAYER_MARGIN < spot[1] < self.bottom + LAYER_MARGIN)
+
+
+def load_layers(folder):
+    """Built in the background by build_mosaic.py; until then only the surface is tracked."""
+    manifest = folder / "layers.json"
+    if not manifest.exists():
+        return []
+    layers = []
+    for entry in json.loads(manifest.read_text(encoding="utf8")):
+        image = cv2.imread(str(folder / f"{entry['key']}.png"), cv2.IMREAD_GRAYSCALE)
+        if image is not None:
+            layers.append(Layer(entry, image))
+    return layers
+
+
+class FeatureSource:
+    """SIFT features of one map image in map units, found tile by tile when first needed."""
+
+    def __init__(self, image, scale, left=0, top=0, map_id=SURFACE_MAP, floor=None):
+        self.image, self.scale, self.left, self.top = image, scale, left, top
+        self.map, self.floor = map_id, floor
+        self.tiles = {}
+        self.everything = None  # (points, descriptors, matcher) once the whole image is indexed
+
+    def right(self):
+        return self.left + self.image.shape[1] * self.scale
+
+    def bottom(self):
+        return self.top + self.image.shape[0] * self.scale
+
+    def tile(self, sift, tx, ty):
+        if (tx, ty) not in self.tiles:
+            x, y, edge = tx * BIGMAP_TILE, ty * BIGMAP_TILE, 16  # the edge keeps features at tile borders whole
+            left, top = max(x - edge, 0), max(y - edge, 0)
+            part = self.image[top:y + BIGMAP_TILE + edge, left:x + BIGMAP_TILE + edge]
+            keypoints, descriptors = sift.detectAndCompute(part, (part > BIGMAP_BLACK).astype(np.uint8) * 255)
+            points = np.float32([k.pt for k in keypoints]).reshape(-1, 2) + (left, top)
+            inside = ((points[:, 0] >= x) & (points[:, 0] < x + BIGMAP_TILE) & (points[:, 1] >= y) & (points[:, 1] < y + BIGMAP_TILE))
+            descriptors = descriptors if descriptors is not None else np.zeros((0, 128), np.float32)
+            if len(self.tiles) >= BIGMAP_TILE_LIMIT:
+                self.tiles.pop(next(iter(self.tiles)))
+            # SIFT values are whole numbers up to 255, so a byte keeps them exactly at a quarter of the memory
+            self.tiles[(tx, ty)] = (points[inside] * self.scale + (self.left, self.top), descriptors[inside].astype(np.uint8))
+        return self.tiles[(tx, ty)]
+
+    def features(self, sift, box):
+        """Returns (points, descriptors) inside a box of map units."""
+        height, width = self.image.shape
+        x0, y0 = max(int((box[0] - self.left) / self.scale), 0), max(int((box[1] - self.top) / self.scale), 0)
+        x1, y1 = min(int((box[2] - self.left) / self.scale), width), min(int((box[3] - self.top) / self.scale), height)
+        if x1 <= x0 or y1 <= y0:
+            return None
+        if self.everything:
+            points, descriptors, _ = self.everything
+            inside = (points[:, 0] >= box[0]) & (points[:, 0] < box[2]) & (points[:, 1] >= box[1]) & (points[:, 1] < box[3])
+            return points[inside], descriptors[inside]
+        parts = [self.tile(sift, tx, ty) for ty in range(y0 // BIGMAP_TILE, (y1 - 1) // BIGMAP_TILE + 1)
+                 for tx in range(x0 // BIGMAP_TILE, (x1 - 1) // BIGMAP_TILE + 1)]
+        return np.vstack([p for p, _ in parts]), np.vstack([d for _, d in parts])
+
+    def index(self, sift):
+        """Indexes the whole image for a search without a hint; a few seconds for Teyvat, so on a worker thread."""
+        height, width = self.image.shape
+        parts = [self.tile(sift, tx, ty) for ty in range((height - 1) // BIGMAP_TILE + 1) for tx in range((width - 1) // BIGMAP_TILE + 1)]
+        points, descriptors = np.vstack([p for p, _ in parts]), np.vstack([d for _, d in parts])
+        matcher = cv2.FlannBasedMatcher({"algorithm": 1, "trees": 4}, {"checks": 64})
+        matcher.add([descriptors.astype(np.float32)])
+        matcher.train()
+        self.everything = (points, descriptors, matcher)
+
+
+def screen_mask(height, width):
+    """Leaves out the game's own panels around the big map: quests, top bar, buttons, zoom slider, region name."""
+    mask = np.full((height, width), 255, np.uint8)
+    for left, top, right, bottom in BIGMAP_PANELS:
+        mask[int(top * height):int(bottom * height), int(left * width):int(right * width)] = 0
+    return mask
+
+
+def cover_edge(middle):
+    """Column of a side panel's straight left edge in the middle picture, or None."""
+    rows = middle[::COVER_ROW_STEP, :, :3].astype(np.int16)
+    shares = (np.abs(rows[:, 4:] - rows[:, :-4]).sum(2) > COVER_JUMP).mean(0)
+    best = int(shares.argmax())
+    return best + 2 if shares[best] >= COVER_SHARE else None
+
+
+def flow_box(client):
+    """The middle of the game window, in window pixels: followed every frame, away from the game's panels."""
+    _, _, width, height = client
+    left, top, right, bottom = BIGMAP_FLOW_AREA
+    return int(width * left), int(height * top), int(width * right), int(height * bottom)
+
+
+def fit_of(affine):
+    """(units per window pixel, offset x, offset y) of a similarity from window pixels to map units."""
+    return float(np.hypot(affine[0, 0], affine[1, 0])), float(affine[0, 2]), float(affine[1, 2])
+
+
+class BigMap:
+    """Finds where the opened map (M) is looking and how far it is zoomed, from screenshots of the game.
+
+    Optical flow follows points of the map picture every frame, zoom included, from a capture of the middle of
+    the window only, which is quick. A full match on a worker thread anchors those points to the map when it
+    opens and then corrects any drift twice a second while it moves.
+    """
+
+    def __init__(self, locator):
+        self.locator = locator
+        self.surface = (FeatureSource(locator.coarse, COARSE_SCALE), FeatureSource(locator.fine, FINE_SCALE))
+        self.layer_sources = {}
+        self.sift = cv2.SIFT_create(nfeatures=BIGMAP_FEATURES)
+        self.clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))  # the game dims the surface under an underground view
+        self.matcher = cv2.BFMatcher()
+        self.mask = None
+        self.scale = BIGMAP_START_SCALE  # map units per work pixel; the map opens at the zoom it was left at
+        self.indexed = True  # the whole map is indexed once at the start, a few seconds on a worker thread
+        threading.Thread(target=self.build_index, daemon=True).start()
+        self.frame = 0
+        self.job = None  # a picture waiting for the full match
+        self.result = None  # (frame, fit or None, map, window, session, inliers) from the worker
+        self.waiting = False  # a full match is running or queued
+        self.wanted = threading.Event()
+        self.session = 0
+        self.client = None
+        self.retired = False
+        threading.Thread(target=self.work, daemon=True).start()
+        self.close()
+
+    def retire(self):
+        """Ends the worker of a follower replaced by one with new map data."""
+        self.retired = True
+        self.wanted.set()
+
+    def close(self):
+        """The map was closed: it opens on the player next time."""
+        if self.client is None and self.session:
+            return
+        self.session += 1  # a full match still running belongs to the old picture
+        self.result = None
+        self.client = None
+        self.previous = None  # flow picture of the last frame
+        self.points = None  # tracked points in flow pixels, (n, 1, 2)
+        self.units = None  # map units of each point
+        self.fit = None
+        self.map = None  # None until a full match places the followed points
+        self.history = {}  # frame: fit, to set a late full match against the flow of its own frame
+        self.checked = 0
+        self.checked_fit = None
+        self.next_try = 0
+        self.moving = False
+        self.lost = None  # (map, x, y, units per work px, when) of a map the flow just lost
+        self.cover = None  # share of the window width where a game panel starts
+        self.cover_checked = 0
+
+    def layer_source(self, layer):
+        if id(layer) not in self.layer_sources:
+            self.layer_sources[id(layer)] = FeatureSource(layer.image, LAYER_SCALE, layer.left, layer.top, layer.map, layer.floor)
+        return self.layer_sources[id(layer)]
+
+    def step(self, screen, client, now):
+        """Returns {"map", "x", "y", "s", "captured"}: the map spot under the middle of the game window and map
+        units per window pixel, or None when no map is found."""
+        if client != self.client:
+            self.close()
+            self.client = client
+        left, top, width, height = client
+        x0, y0, x1, y1 = flow_box(client)
+        size = (round((x1 - x0) * BIGMAP_WIDTH / width), round((y1 - y0) * BIGMAP_WIDTH / width))
+        self.frame += 1
+        self.take_result()
+        check = not self.waiting and (now >= self.next_try if self.map is None else self.moving and now - self.checked >= BIGMAP_CHECK_SECONDS)
+        if not check and self.points is None:
+            return None
+        captured = time.time()
+        if check:  # the whole window, for the full match; the middle is cut from the same picture so both agree
+            shot = np.asarray(screen.grab({"left": left, "top": top, "width": width, "height": height}))
+            middle = shot[y0:y1, x0:x1]
+        else:
+            middle = np.asarray(screen.grab({"left": left + x0, "top": top + y0, "width": x1 - x0, "height": y1 - y0}))
+        picture = cv2.resize(cv2.cvtColor(middle, cv2.COLOR_BGRA2GRAY), size, interpolation=cv2.INTER_AREA)
+        if now - self.cover_checked >= COVER_SECONDS:
+            self.cover_checked = now
+            edge = cover_edge(middle)
+            self.cover = (x0 + edge) / width if edge is not None and x0 + edge > width / 2 else None
+        if self.points is not None:
+            self.follow(picture)
+        if check:
+            if self.points is None:  # followed in window pixels until the match says which map units they are
+                self.map, self.fit = None, (1.0, 0.0, 0.0)
+                self.points, self.units = np.zeros((0, 1, 2), np.float32), np.zeros((0, 2), np.float32)
+                self.refill(picture)
+            whole = cv2.resize(cv2.cvtColor(shot, cv2.COLOR_BGRA2GRAY), (BIGMAP_WIDTH, round(height * BIGMAP_WIDTH / width)), interpolation=cv2.INTER_AREA)
+            self.ask(whole, now)
+        self.previous = picture if self.points is not None else None
+        if self.fit is None:
+            return None
+        self.history[self.frame] = self.fit
+        self.history.pop(self.frame - BIGMAP_HISTORY, None)
+        if self.map is None:
+            return None
+        units, offset_x, offset_y = self.fit
+        return {"map": self.map, "x": units * width / 2 + offset_x, "y": units * height / 2 + offset_y, "s": units, "captured": captured,
+                "cover": self.cover}
+
+    def window_points(self, points):
+        """Flow pixels to window pixels."""
+        x0, y0, x1, y1 = flow_box(self.client)
+        across = self.previous_size[0] / (x1 - x0)
+        down = self.previous_size[1] / (y1 - y0)
+        return points.reshape(-1, 2) / (across, down) + (x0, y0)
+
+    def follow(self, picture):
+        """Moves the points into the new frame and fits zoom and offset to where they went."""
+        if len(self.points):
+            self.previous_size = picture.shape[::-1]
+            ahead, found, _ = cv2.calcOpticalFlowPyrLK(self.previous, picture, self.points, None, **BIGMAP_LK)
+            back, returned, _ = cv2.calcOpticalFlowPyrLK(picture, self.previous, ahead, None, **BIGMAP_LK)
+            good = (found[:, 0] == 1) & (returned[:, 0] == 1) & (np.linalg.norm((back - self.points)[:, 0], axis=1) < BIGMAP_BACK_ERROR)
+            if good.sum() >= BIGMAP_FLOW_MIN:
+                spots = self.window_points(ahead[good])
+                affine, inliers = cv2.estimateAffinePartial2D(spots, self.units[good], method=cv2.RANSAC,
+                                                              ransacReprojThreshold=BIGMAP_FLOW_SLACK * self.fit[0], maxIters=300)
+                if affine is not None and inliers.sum() >= max(BIGMAP_FLOW_MIN, good.sum() // 2) and abs(affine[1, 0]) < 0.02 * abs(affine[0, 0]):
+                    keep = inliers[:, 0] == 1
+                    self.points = ahead[good][keep]
+                    self.units = self.units[good][keep]
+                    fit = fit_of(affine)
+                    if self.checked_fit and self.shift(fit, self.checked_fit) > BIGMAP_STILL_PIXELS:
+                        self.moving = True
+                    self.fit = fit
+                    if len(self.points) < BIGMAP_REFILL_BELOW:
+                        self.refill(picture)
+                    return
+        self.lose()
+
+    def lose(self):
+        """A new picture, such as another menu, or a map too plain to follow."""
+        if self.map is not None and self.fit:  # a fling: the next search starts where the map was
+            units, offset_x, offset_y = self.fit
+            _, _, width, height = self.client
+            self.lost = (self.map, units * width / 2 + offset_x, units * height / 2 + offset_y, units * width / BIGMAP_WIDTH, time.time())
+        self.points = self.units = self.fit = self.map = None
+        self.history.clear()
+        self.next_try = 0
+
+    def refill(self, picture):
+        mask = np.full(picture.shape, 255, np.uint8)
+        for x, y in self.points.reshape(-1, 2):
+            cv2.circle(mask, (int(x), int(y)), BIGMAP_POINT_GAP, 0, -1)
+        found = cv2.goodFeaturesToTrack(picture, BIGMAP_FLOW_POINTS - len(self.points), 0.01, BIGMAP_POINT_GAP, mask=mask)
+        if found is None:
+            return
+        self.previous_size = picture.shape[::-1]
+        units, offset_x, offset_y = self.fit
+        self.points = np.vstack([self.points, found.astype(np.float32)])
+        self.units = np.vstack([self.units, self.window_points(found) * units + (offset_x, offset_y)]).astype(np.float32)
+
+    def shift(self, fit, other):
+        """Largest gap in window pixels between two fits, over the corners of the window."""
+        _, _, width, height = self.client
+        corners = np.float32([(0, 0), (width, 0), (0, height), (width, height)])
+        return float(np.abs((corners * fit[0] + fit[1:]) - (corners * other[0] + other[1:])).max() / fit[0])
+
+    def ask(self, whole, now):
+        hint = None
+        if self.map is not None:
+            units, offset_x, offset_y = self.fit
+            _, _, width, height = self.client
+            hint = (self.map, units * width / 2 + offset_x, units * height / 2 + offset_y, units * width / BIGMAP_WIDTH)
+        elif self.lost and now - self.lost[4] < BIGMAP_LOST_HINT_SECONDS:
+            hint = self.lost[:4]
+        elif self.locator.position:
+            hint = (self.locator.map, *self.locator.position, self.scale)
+        self.checked, self.checked_fit, self.moving = now, self.fit, False
+        self.waiting = True
+        self.job = (whole, hint, self.frame, self.client, self.session)
+        self.wanted.set()
+
+    def take_result(self):
+        """A finished full match places the followed points on the map, or corrects their drift.
+
+        The flow went on while the match ran, so the match is set against the flow of its own frame
+        and the difference is carried over to the current one."""
+        result, self.result = self.result, None
+        if not result:
+            return
+        frame, fit, map_id, client, session, inliers = result
+        if session != self.session or client != self.client:
+            return
+        if fit is None:
+            if self.map is None:
+                self.lose()
+                self.next_try = time.time() + BIGMAP_RETRY
+            return
+        self.scale = fit[0] * client[2] / BIGMAP_WIDTH
+        then = self.history.get(frame)
+        if self.fit is None or not then:
+            return
+        drift = self.shift(fit, then)
+        if map_id == self.map and drift > BIGMAP_WEAK_DRIFT_PIXELS and inliers < BIGMAP_SURE_INLIERS:
+            return  # more likely a wrong match than a drift the flow missed
+        if self.map is None or map_id != self.map or drift > BIGMAP_DRIFT_PIXELS:
+            ratio = fit[0] / then[0]  # map units the flow used then, to the true ones
+            self.units = (self.units * ratio + (fit[1] - then[1] * ratio, fit[2] - then[2] * ratio)).astype(np.float32)
+            self.fit = (self.fit[0] * ratio, self.fit[1] * ratio + fit[1] - then[1] * ratio, self.fit[2] * ratio + fit[2] - then[2] * ratio)
+            self.history.clear()
+            self.map = map_id
+
+    def work(self):
+        while not self.retired:
+            self.wanted.wait()
+            self.wanted.clear()
+            job, self.job = self.job, None
+            if not job:
+                continue
+            whole, hint, frame, client, session = job
+            try:
+                view = self.solve(whole, hint)
+            except cv2.error:
+                view = None
+            fit = None
+            if view:  # work pixels of the whole picture to window pixels
+                units = view["s"] * BIGMAP_WIDTH / client[2]
+                fit = (units, view["x"] - units * client[2] / 2, view["y"] - units * client[3] / 2)
+            self.result = (frame, fit, view["map"] if view else None, client, session, view["inliers"] if view else 0)
+            self.waiting = False
+
+    def solve(self, gray, hint):
+        """Full match of one picture near a hint (map, x, y, units per work pixel). The view is in work pixels here."""
+        height, width = gray.shape
+        if self.mask is None or self.mask.shape != gray.shape:
+            self.mask = screen_mask(height, width)
+        keypoints, descriptors = self.sift.detectAndCompute(self.clahe.apply(gray), self.mask)
+        if descriptors is None or len(keypoints) < BIGMAP_MIN_INLIERS:
+            return None
+        spots = np.float32([k.pt for k in keypoints])
+        best = None
+        for sources, box, need in self.candidates(hint, width, height):
+            found = self.match(spots, descriptors, sources, box, need)
+            if found and (not best or found[1] > best[1]):
+                best = found
+            if best and best[1] >= BIGMAP_SURE_INLIERS:
+                break
+        if not best:
+            return None
+        affine, inliers, source = best
+        x, y = affine @ np.array([width / 2, height / 2, 1])
+        return {"map": source.map, "x": float(x), "y": float(y), "s": float(np.hypot(affine[0, 0], affine[1, 0])), "inliers": inliers}
+
+    def candidates(self, hint, width, height):
+        """(sources, box or None for everywhere, inliers needed): near the hint first, then the whole map.
+        Floors share Teyvat's units, so an underground view, floors over a dimmed surface, is one match."""
+        if hint:
+            map_id, x, y, scale = hint
+            for zoom in (scale, BIGMAP_SCALES[1] * 0.65):  # the zoom it was left at, then zoomed out
+                reach = BIGMAP_REACH * zoom
+                box = (x - width * reach, y - height * reach, x + width * reach, y + height * reach)
+                if map_id == SURFACE_MAP:
+                    floors = [self.layer_source(layer) for layer in self.locator.layers
+                              if layer.floor is not None and layer.left < box[2] and layer.right > box[0] and layer.top < box[3] and layer.bottom > box[1]]
+                    yield [self.surface[1] if zoom < BIGMAP_FINE_BELOW else self.surface[0], *floors], box, BIGMAP_MIN_INLIERS
+                else:
+                    yield [self.layer_source(layer) for layer in self.locator.layers if layer.floor is None and layer.map == map_id], box, BIGMAP_MIN_INLIERS
+        if not self.indexed:
+            self.indexed = True
+            threading.Thread(target=self.build_index, daemon=True).start()
+        for source in self.global_sources():
+            if source.everything:
+                yield [source], None, BIGMAP_GLOBAL_INLIERS
+
+    def global_sources(self):
+        return [self.surface[0]] + [self.layer_source(layer) for layer in self.locator.layers if layer.floor is None]
+
+    def build_index(self):
+        sift = cv2.SIFT_create()  # a detector is not shared between threads
+        for source in self.global_sources():
+            source.index(sift)
+
+    def match(self, spots, descriptors, sources, box, need):
+        """Returns (affine from work pixels to map units, inliers, source) or None."""
+        source = sources[0]
+        if box is None:
+            known_points, _, matcher = source.everything
+            pairs = matcher.knnMatch(descriptors, k=2)
+        else:
+            found = [f for f in (s.features(self.sift, box) for s in sources) if f]
+            if not found or sum(len(p) for p, _ in found) < need:
+                return None
+            known_points = np.vstack([p for p, _ in found])
+            pairs = self.matcher.knnMatch(descriptors, np.vstack([d for _, d in found]).astype(np.float32), k=2)
+        good = [a for a, b in (p for p in pairs if len(p) == 2) if a.distance < BIGMAP_RATIO * b.distance]
+        if len(good) < need:
+            return None
+        affine, inliers = cv2.estimateAffinePartial2D(spots[[g.queryIdx for g in good]], known_points[[g.trainIdx for g in good]],
+                                                      method=cv2.RANSAC, ransacReprojThreshold=BIGMAP_RANSAC_UNITS * (2 if box is None else 1))
+        if affine is None:
+            return None
+        count = int(inliers.sum())
+        scale = np.hypot(affine[0, 0], affine[1, 0])
+        turn = abs(np.degrees(np.arctan2(affine[1, 0], affine[0, 0])))  # the map never turns, so a turn is a wrong match
+        if count < need or turn > 1 or not BIGMAP_SCALES[0] < scale < BIGMAP_SCALES[1]:
+            return None
+        return affine, count, source
+
+
+class Locator:
+    def __init__(self, mosaic_path):
+        self.coarse = cv2.imread(str(mosaic_path), cv2.IMREAD_GRAYSCALE)
+        self.fine = cv2.imread(str(Path(mosaic_path).with_name("mosaic_fine_2.png")), cv2.IMREAD_GRAYSCALE)
+        self.normal_size = template_size(UNITS_PER_MINIMAP_PIXEL, COARSE_SCALE)
+        self.city_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, FINE_SCALE)
+        self.scout_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, COARSE_SCALE)
+        self.circles = {size: build_mask(size) for size in (self.normal_size, self.city_size, self.scout_size)}
+        data_dir = Path(mosaic_path).parent
+        self.layer_folder = data_dir / "layers"
+        self.layers = load_layers(self.layer_folder)
+        self.layers_built = self.layers_stamp()
+        self.layer = None  # None on Teyvat's surface
+        self.layer_candidate = None
+        self.scan = None  # a scan of every layer in progress: {"next": index, "results": [...]}
+        self.waypoints = json.loads((data_dir / "map_2.json").read_text(encoding="utf8"))["waypoints"]
+        self.hud = HudCheck(data_dir.parent / "paimon.png")
+        self.in_play = True
+        self.covered = []  # (x, y, radius) on the capture, where the overlay drew over the map
+        self.position = None
+        self.candidate = None
+        self.jump = None  # (spot, first seen): a far, weak match waits here until later frames agree
+        self.clock = 0
+        self.misses = 0
+        self.lead = 0
+        self.zoom = 1
+        self.next_global = 0
+        self.resume_until = 0
+        self.next_waypoint = 0
+        self.doubts = 0
+
+    def template_from(self, minimap_bgr, size):
+        frame = minimap_bgr.shape[0]
+        visible = int(round(frame * VISIBLE_SIZE_1080P / MINIMAP_SIZE_1080P))
+        start = (frame - visible) // 2
+        crop = minimap_bgr[start:start + visible, start:start + visible]
+        marked = icon_pixels(crop)
+        for x, y, radius in self.covered:
+            cv2.circle(marked, (int(x - start), int(y - start)), radius, 255, -1)
+        icons = cv2.resize(marked, (size, size), interpolation=cv2.INTER_AREA)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        template = cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)
+        if size not in self.circles:
+            self.circles[size] = build_mask(size)
+        return template, np.where(icons > 30, 0, self.circles[size]).astype(np.uint8)
+
+    @property
+    def map(self):
+        return self.layer.map if self.layer else SURFACE_MAP
+
+    @property
+    def floor(self):
+        return self.layer.floor if self.layer else None
+
+    def layers_stamp(self):
+        manifest = self.layer_folder / "layers.json"
+        return manifest.stat().st_mtime if manifest.exists() else 0
+
+    def search_layer(self, layer, minimap_bgr, around, reach=LOCAL_REACH):
+        """Returns (position, score, lead, zoom) on one floor or separate map, near a spot."""
+        best = (None, 0, 0, 1)
+        local = (around[0] - layer.left, around[1] - layer.top)
+        for zoom in layer.zooms or LAYER_ZOOMS:
+            size = template_size(UNITS_PER_MINIMAP_PIXEL / zoom, LAYER_SCALE)
+            template, mask = self.template_from(minimap_bgr, size)
+            found, score, lead = self.search(layer.image, LAYER_SCALE, template, mask, local, reach)
+            if not found or score <= best[1]:
+                continue
+            x, y = int(found[0] / LAYER_SCALE - size / 2), int(found[1] / LAYER_SCALE - size / 2)
+            if layer.image[max(y, 0):y + size, max(x, 0):x + size].std() < MIN_DETAIL:  # mostly black edge: a fake match
+                continue
+            best = ((found[0] + layer.left, found[1] + layer.top), score, lead, zoom)
+        return best
+
+    def search_near_layers(self, minimap_bgr):
+        """Returns (position, score, zoom, layer, lead). The layer the player is on comes first; the floors above
+        and below are only tried when it matches poorly, as when diving or walking into a cave."""
+        if self.layer:
+            found, score, lead, zoom = self.search_layer(self.layer, minimap_bgr, self.position)
+        else:
+            found, score, zoom, lead = self.search_near(minimap_bgr, self.position)
+        best = (found, score, zoom, self.layer, lead)
+        if score >= DOUBT_SCORE or self.map != SURFACE_MAP:
+            return best
+        for layer in self.layers:
+            if layer is not self.layer and layer.floor is not None and layer.covers(self.position):
+                found, score, lead, zoom = self.search_layer(layer, minimap_bgr, self.position)
+                if found and score >= LOCAL_MIN_SCORE and score > best[1] + LAYER_SWITCH_LEAD:
+                    best = (found, score, zoom, layer, lead)
+        if self.layer:
+            found, score, zoom, lead = self.search_near(minimap_bgr, self.position)
+            if found and score >= LOCAL_MIN_SCORE and score > best[1] + LAYER_SWITCH_LEAD:
+                best = (found, score, zoom, None, lead)
+        return best
+
+    def start_scan(self):
+        if self.layers_stamp() != self.layers_built:
+            self.layers, self.layers_built = load_layers(self.layer_folder), self.layers_stamp()
+        self.scan = {"next": 0, "results": []} if self.layers else None
+
+    def scan_layers(self, minimap_bgr, now):
+        """Every floor and separate map at half detail, a slice per tick so the tracker never stalls;
+        the best few are then checked at full detail. Only when the surface found nothing."""
+        started = time.time()
+        scan = self.scan
+        scale = LAYER_SCALE * 2
+        templates = {}
+        while scan["next"] < len(self.layers) and time.time() - started < LAYER_SCAN_SECONDS:
+            layer = self.layers[scan["next"]]
+            scan["next"] += 1
+            for zoom in layer.zooms or (LAYER_ZOOMS if layer.floor is not None else (1,)):  # the separate maps mostly show at the normal size
+                if zoom not in templates:
+                    templates[zoom] = self.template_from(minimap_bgr, template_size(UNITS_PER_MINIMAP_PIXEL / zoom, scale))
+                found, score, _ = self.search(layer.small, scale, *templates[zoom])
+                if found:
+                    scan["results"].append((score, found, layer))
+        if scan["next"] < len(self.layers):
+            return None, 0
+        self.scan = None
+        self.next_global = now + GLOBAL_PAUSE
+        picked, seen = [], set()
+        for score, spot, layer in sorted(scan["results"], key=lambda r: r[0], reverse=True):
+            if id(layer) not in seen and len(picked) < LAYER_CANDIDATES:
+                seen.add(id(layer))
+                picked.append((spot[0] + layer.left, spot[1] + layer.top, layer))
+        results = []
+        for x, y, layer in picked:
+            found, score, lead, zoom = self.search_layer(layer, minimap_bgr, (x, y), LAYER_REFINE_REACH)
+            if found:
+                results.append((score, lead, found, zoom, layer))
+        if not results:
+            return None, 0
+        results.sort(key=lambda r: r[0], reverse=True)
+        score, lead, found, zoom, layer = results[0]
+        rival = next((r[0] for r in results[1:]
+                      if r[4].map != layer.map or np.hypot(r[2][0] - found[0], r[2][1] - found[1]) > 2 * LOCAL_REACH), 0)
+        lead = min(lead, score - rival)
+        if score < GLOBAL_MIN_SCORE or lead < LAYER_MIN_LEAD:
+            self.layer_candidate = None
+            return None, score
+        candidate = self.layer_candidate
+        agrees = candidate and candidate[0] is layer and np.hypot(found[0] - candidate[1][0], found[1] - candidate[1][1]) < 400
+        self.layer_candidate = (layer, found)
+        if agrees or score >= LAYER_SURE_SCORE:
+            return self.accept(found, score, zoom, layer)
+        return None, score
+
+    def search(self, mosaic, scale, template, mask, around=None, reach=LOCAL_REACH):
+        """Returns (position, score, lead), looking near a position when one is given."""
+        size = template.shape[0]
+        left = top = 0
+        area = mosaic
+        if around:
+            span = int(reach / scale) + size
+            left = max(int(around[0] / scale) - span, 0)
+            top = max(int(around[1] / scale) - span, 0)
+            area = mosaic[top:top + 2 * span, left:left + 2 * span]
+        if area.shape[0] < size or area.shape[1] < size:
+            return None, 0, 0
+        scores = score_map(area, template, mask)
+        _, best, _, peak = cv2.minMaxLoc(scores)
+        others = scores.copy()
+        cv2.circle(others, peak, size // 2, -1, -1)
+        half = size / 2
+        x, y = refine_peak(scores, peak)
+        position = ((x + left + half) * scale, (y + top + half) * scale)
+        return position, float(best), float(best) - cv2.minMaxLoc(others)[1]
+
+    def search_near(self, minimap_bgr, position):
+        """Returns (position, score, zoom, lead), trying the normal and the city minimap."""
+        normal, normal_mask = self.template_from(minimap_bgr, self.normal_size)
+        found, score, lead = self.search(self.coarse, COARSE_SCALE, normal, normal_mask, position)
+        city, city_mask = self.template_from(minimap_bgr, self.city_size)
+        city_found, city_score, city_lead = self.search(self.fine, FINE_SCALE, city, city_mask, position)
+        clear = self.zoom == CITY_ZOOM or city_lead >= CITY_SWITCH_LEAD
+        return (city_found, city_score, CITY_ZOOM, city_lead) if city_score > score and clear else (found, score, 1, lead)
+
+    def search_city(self, minimap_bgr):
+        """A cheap scan on the coarse map picks candidates, the sharp map decides."""
+        scout, scout_mask = self.template_from(minimap_bgr, self.scout_size)
+        scores = score_map(self.coarse, scout, scout_mask)
+        city, city_mask = self.template_from(minimap_bgr, self.city_size)
+        half = self.scout_size / 2
+        results = []
+        for _ in range(CITY_CANDIDATES):
+            _, _, _, peak = cv2.minMaxLoc(scores)
+            cv2.circle(scores, peak, self.scout_size, -1, -1)
+            around = ((peak[0] + half) * COARSE_SCALE, (peak[1] + half) * COARSE_SCALE)
+            found, score, _ = self.search(self.fine, FINE_SCALE, city, city_mask, around, reach=2 * COARSE_SCALE)
+            if found:
+                results.append((score, found))
+        results.sort(key=lambda r: r[0], reverse=True)
+        if len(results) < 2 or results[0][0] < CITY_MIN_SCORE or results[0][0] - results[1][0] < CITY_MIN_LEAD:
+            return None, results[0][0] if results else 0
+        return results[0][1], results[0][0]
+
+    def best_waypoint(self, mosaic, scale, template, mask):
+        """Scores a small window around every waypoint. Returns (position, score, lead)."""
+        size = template.shape[0]
+        span = int(WAYPOINT_SLACK / scale) + size // 2 + 1
+        results = []
+        for x, y in self.waypoints:
+            left, top = max(int(x / scale) - span, 0), max(int(y / scale) - span, 0)
+            area = mosaic[top:top + 2 * span, left:left + 2 * span]
+            if area.shape[0] < size or area.shape[1] < size or area.std() < MIN_DETAIL:
+                continue
+            _, best, _, peak = cv2.minMaxLoc(score_map(area, template, mask))
+            results.append((float(best), (peak[0] + left + size / 2) * scale, (peak[1] + top + size / 2) * scale))
+        if not results:
+            return None, 0, 0
+        results.sort(reverse=True)
+        best = results[0]
+        rival = next((r[0] for r in results if np.hypot(r[1] - best[1], r[2] - best[2]) > 2 * LOCAL_REACH), 0)
+        return (best[1], best[2]), best[0], best[0] - rival
+
+    def search_waypoints(self, minimap_bgr, normal, normal_mask):
+        """After a teleport the player stands at a waypoint, so those few spots are tried first."""
+        found, score, lead = self.best_waypoint(self.coarse, COARSE_SCALE, normal, normal_mask)
+        if found and score >= WAYPOINT_MIN_SCORE and lead >= WAYPOINT_MIN_LEAD:
+            return found, score, 1
+        city, city_mask = self.template_from(minimap_bgr, self.city_size)
+        found, score, lead = self.best_waypoint(self.fine, FINE_SCALE, city, city_mask)
+        if found and score >= CITY_MIN_SCORE and lead >= CITY_MIN_LEAD:
+            return found, score, CITY_ZOOM
+        return None, 0, 1
+
+    def recheck(self, minimap_bgr, normal, normal_mask, now, found, score, zoom):
+        """Weak matches in a row may mean a wrong lock, so the whole map gets a second opinion."""
+        self.doubts = 0
+        started = time.time()
+        better, better_score, lead = self.search(self.coarse, COARSE_SCALE, normal, normal_mask)
+        rest = CITY_RECHECK_PAUSE if zoom == CITY_ZOOM else GLOBAL_PAUSE
+        self.next_global = now + rest + time.time() - started
+        if better and better_score >= SURE_SCORE and lead >= SURE_LEAD and better_score > score:
+            return self.accept(better, better_score, 1)
+        return self.accept(found, score, zoom, self.layer)
+
+    def wait_for_minimap(self, minimap_bgr, normal, normal_mask, now, score):
+        """Keeps the position through the fade-in, while still noticing a teleport right away."""
+        if now >= self.next_waypoint:
+            self.next_waypoint = now + RESUME_WAYPOINT_EVERY
+            found, waypoint_score, zoom = self.search_waypoints(minimap_bgr, normal, normal_mask)
+            if found:
+                return self.accept(found, waypoint_score, zoom)
+        return self.position, score
+
+    def accept(self, position, score, zoom, layer=None):
+        """A far jump with a weak score held for a moment: wrong locks scored 0.60-0.70 and fell back within seconds."""
+        far = self.position and np.hypot(position[0] - self.position[0], position[1] - self.position[1]) > JUMP_CHECK_UNITS
+        other_map = self.position and (layer.map if layer else SURFACE_MAP) != self.map
+        if (far or other_map) and score < JUMP_SURE_SCORE:
+            if not self.jump or self.jump[2] is not layer or np.hypot(position[0] - self.jump[0][0], position[1] - self.jump[0][1]) > JUMP_AGREE_UNITS:
+                self.jump = (position, self.clock, layer)
+            if self.clock - self.jump[1] < JUMP_CONFIRM_SECONDS:
+                return self.position, score
+        self.jump = None
+        self.scan = None
+        self.position, self.misses, self.zoom, self.layer = position, 0, zoom, layer
+        return position, score
+
+    def locate(self, minimap_bgr, now=None):
+        """Returns (position or None, score). Menus and weak matches never move the position."""
+        now = time.time() if now is None else now
+        self.clock = now
+        self.in_play = self.hud.visible(minimap_bgr)
+        if not self.in_play:
+            self.resume_until = now + RESUME_GRACE
+            return self.position, 0
+        normal, normal_mask = self.template_from(minimap_bgr, self.normal_size)
+        if normal[normal_mask > 0].std() < MIN_DETAIL:
+            return self.position, 0
+        score = 0
+        if self.position:
+            found, score, zoom, layer, lead = self.search_near_layers(minimap_bgr)
+            kept = found and score >= LOCAL_KEEP_SCORE and lead >= LOCAL_KEEP_LEAD                 and np.hypot(found[0] - self.position[0], found[1] - self.position[1]) <= LOCAL_KEEP_UNITS
+            if found and (score >= LOCAL_MIN_SCORE or kept):
+                limit = CITY_DOUBT_SCORE if zoom == CITY_ZOOM else DOUBT_SCORE
+                self.doubts = self.doubts + 1 if score < limit and not layer else 0  # floors score lower and are checked above
+                if self.doubts >= DOUBT_TICKS and now >= self.next_global:
+                    return self.recheck(minimap_bgr, normal, normal_mask, now, found, score, zoom)
+                return self.accept(found, score, zoom, layer)
+            if now < self.resume_until:
+                return self.wait_for_minimap(minimap_bgr, normal, normal_mask, now, score)
+            self.misses += 1
+            if self.misses < LOST_AFTER_MISSES:
+                return self.position, score
+            self.position, self.layer = None, None
+            found, waypoint_score, zoom = self.search_waypoints(minimap_bgr, normal, normal_mask)
+            if found:
+                return self.accept(found, waypoint_score, zoom)
+        if self.scan:
+            return self.scan_layers(minimap_bgr, now)
+        if now < self.next_global:
+            return None, score
+        started = time.time()
+        position, score = self.search_everywhere(minimap_bgr, normal, normal_mask)
+        self.next_global = now + GLOBAL_PAUSE + time.time() - started
+        return position, score
+
+    def search_everywhere(self, minimap_bgr, normal, normal_mask):
+        found, score, self.lead = self.search(self.coarse, COARSE_SCALE, normal, normal_mask)
+        if found and score >= GLOBAL_MIN_SCORE and self.lead >= MIN_LEAD:
+            agrees = self.candidate and np.hypot(found[0] - self.candidate[0], found[1] - self.candidate[1]) < 400
+            self.candidate = found
+            if agrees or score >= SURE_SCORE:
+                return self.accept(found, score, 1)
+        else:
+            self.candidate = None
+        city_found, city_score = self.search_city(minimap_bgr)
+        if city_found:
+            return self.accept(city_found, city_score, CITY_ZOOM)
+        self.start_scan()  # runs over the next ticks
+        return None, max(score, city_score)
+
+
+def find_game_window():
+    """Returns (window, client rectangle), or None when the game is closed or minimized."""
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    for title in GAME_TITLES:
+        window = user32.FindWindowW(None, title)
+        if window and not user32.IsIconic(window):
+            rect = wintypes.RECT()
+            origin = wintypes.POINT(0, 0)
+            user32.GetClientRect(window, ctypes.byref(rect))
+            user32.ClientToScreen(window, ctypes.byref(origin))
+            return window, (origin.x, origin.y, rect.right, rect.bottom)
+    return None
+
+
+def game_has_focus():
+    for title in GAME_TITLES:
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        window = user32.FindWindowW(None, title)
+        if window and user32.GetForegroundWindow() == window:
+            return True
+    return False
+
+
+def is_covered(window, region):
+    """True when another window sits on top of the minimap."""
+    user32 = ctypes.windll.user32
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    center = wintypes.POINT(region["left"] + region["width"] // 2, region["top"] + region["height"] // 2)
+    return user32.GetAncestor(user32.WindowFromPoint(center), GA_ROOT) != window
+
+
+def minimap_region(client):
+    left, top, _, height = client
+    scale = height / 1080
+    return {
+        "left": left + round(MINIMAP_LEFT_1080P * scale),
+        "top": top + round(MINIMAP_TOP_1080P * scale),
+        "width": round(MINIMAP_SIZE_1080P * scale),
+        "height": round(MINIMAP_SIZE_1080P * scale),
+    }
+
+
+class Tracker:
+    def __init__(self, mosaic_path, debug_path=None, drawn_pins=lambda: [], near_chest=lambda: False, map_hidden=lambda: False):
+        self.drawn_pins = drawn_pins  # map positions of what the overlay shows to screen capture
+        self.map_hidden = map_hidden  # something of ours covers the opened map, such as the video player
+        self.prompt = ChestPrompt(Path(mosaic_path).parent.parent / "chest_icon.png")
+        self.prompt_time = 0
+        self.near_chest = near_chest
+        self.mosaic_path = Path(mosaic_path)
+        self.debug_path = debug_path
+        self.state = {"status": "off", "x": None, "y": None, "score": 0, "time": 0}
+        self.lock = threading.Lock()
+
+    def snapshot(self):
+        with self.lock:
+            return dict(self.state)
+
+    def update(self, **fields):
+        with self.lock:
+            self.state.update(fields, time=time.time())
+
+    def start(self):
+        threading.Thread(target=self.run, daemon=True).start()
+        threading.Thread(target=self.watch_prompt, daemon=True).start()
+
+    def watch_prompt(self):
+        """Looks for the chest prompt quickly, but only while a chest is close."""
+        import mss
+
+        with mss.mss() as screen:
+            while True:
+                found = find_game_window() if self.near_chest() else None
+                if not found:
+                    time.sleep(PROMPT_IDLE_SECONDS)
+                    continue
+                client = found[1]
+                seen = time.time()
+                area = np.array(screen.grab(self.prompt.region(client)))[:, :, :3]
+                if self.prompt.score(area, client[3]) >= PROMPT_MIN_SCORE:
+                    self.prompt_time = seen
+                time.sleep(PROMPT_NEAR_SECONDS)
+
+    def map_files(self):
+        """When the map pictures were last written: the weekly refresh rebuilds them while the tracker runs."""
+        files = (self.mosaic_path, self.mosaic_path.with_name("mosaic_fine_2.png"), self.mosaic_path.parent / "layers" / "layers.json")
+        return tuple(path.stat().st_mtime if path.exists() else 0 for path in files)
+
+    def run(self):
+        if not self.mosaic_path.exists():
+            return self.update(status="no-mosaic")
+        import mss
+
+        locator = Locator(self.mosaic_path)
+        big_map = BigMap(locator)
+        loaded, next_check = self.map_files(), time.time() + MAP_CHECK_SECONDS
+        with mss.mss() as screen:
+            while True:
+                started = time.time()
+                if started >= next_check:
+                    next_check = started + MAP_CHECK_SECONDS
+                    if self.map_files() != loaded:  # new map data: places are in new units, so start again
+                        time.sleep(MAP_SETTLE_SECONDS)  # the refresh may still be writing
+                        loaded = self.map_files()
+                        big_map.retire()
+                        locator = Locator(self.mosaic_path)
+                        big_map = BigMap(locator)
+                self.tick(locator, big_map, screen)
+                rest = BIGMAP_TICK_SECONDS if big_map.points is not None else TICK_SECONDS  # the opened map is being followed
+                time.sleep(max(rest - (time.time() - started), 0.005))
+
+    def covered_spots(self, locator, frame):
+        if not locator.position:
+            return []
+        scale = frame / MINIMAP_SIZE_1080P
+        pixels = scale * locator.zoom / UNITS_PER_MINIMAP_PIXEL
+        center = frame / 2
+        here_x, here_y = locator.position
+        radius = int(OVERLAY_BADGE_1080P * scale)
+        return [(center + (x - here_x) * pixels, center + (y - here_y) * pixels, radius) for x, y in self.drawn_pins()]
+
+    def note_jump(self, position, score, zoom, shot):
+        """Temporary: keeps the minimap at every big jump, to study wrong locks afterwards."""
+        previous = self.state.get("x"), self.state.get("y")
+        if previous[0] is None or np.hypot(position[0] - previous[0], position[1] - previous[1]) < JUMP_UNITS:
+            return
+        folder = self.mosaic_path.parent / "jumps"
+        folder.mkdir(exist_ok=True)
+        if len(list(folder.glob("*.png"))) >= JUMP_RECORD_LIMIT:
+            return
+        stamp = time.strftime("%H%M%S")
+        cv2.imwrite(str(folder / f"{stamp}.png"), shot)
+        with open(folder / "jumps.log", "a", encoding="utf8") as log:
+            log.write(f"{stamp} {previous} -> ({position[0]:.0f}, {position[1]:.0f}) skor {score:.3f} zoom {zoom}\n")
+
+    def note_lost(self, shot, locator):
+        """Keeps the minimap each time tracking is lost in play, with the last place it was sure of, to study areas it cannot read."""
+        folder = self.mosaic_path.parent / "lost"
+        folder.mkdir(exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        cv2.imwrite(str(folder / f"{stamp}.png"), shot)
+        state = self.state
+        with open(folder / "lost.log", "a", encoding="utf8") as log:
+            log.write(f"{stamp} son yer ({state.get('x')}, {state.get('y')}) harita {state.get('map')} kat {state.get('floor')} "
+                      f"zoom {state.get('zoom')} skor {state.get('score')}\n")
+        for old in sorted(folder.glob("*.png"))[:-LOST_RECORD_LIMIT]:
+            old.unlink(missing_ok=True)
+
+    def tick(self, locator, big_map, screen):
+        found = find_game_window()
+        if not found:
+            return self.update(status="waiting")
+        window, client = found
+        region = minimap_region(client)
+        self.update(region=region, scale=round(client[3] / 1080, 4), client=client)
+        if is_covered(window, region):
+            return self.update(status="hidden")
+        captured = time.time()
+        shot = np.array(screen.grab(region))[:, :, :3]
+        locator.covered = self.covered_spots(locator, shot.shape[0])
+        position, score = locator.locate(shot)
+        if not locator.in_play:  # a menu, or the map: then where it looks, for icons drawn over it
+            if self.map_hidden():  # the last view stays; the picture under our window is not the map
+                return self.update(status="menu")
+            return self.update(status="menu", bigmap=big_map.step(screen, client, time.time()))
+        big_map.close()
+        if position:
+            self.note_jump(position, score, locator.zoom, shot)
+            self.update(status="tracking", x=round(position[0], 1), y=round(position[1], 1),
+                        score=round(score, 3), zoom=locator.zoom, captured=captured, map=locator.map, floor=locator.floor)
+            return
+        if self.state.get("status") == "tracking":  # just lost: keep where it was and what the minimap showed
+            self.note_lost(shot, locator)
+        self.update(status="searching", score=round(score, 3))
+        if self.debug_path:  # keeps the last unmatched minimap for diagnosing a failed match
+            cv2.imwrite(str(self.debug_path), shot)

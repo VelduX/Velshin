@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <title>VelShin Mini</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { display: flex; flex-direction: column; background: #0d1016; color: #eef0f4; font: 13px/1.35 Inter, "Segoe UI", system-ui, sans-serif; }
+    #info { display: flex; align-items: center; gap: 9px; padding: 8px 10px; }
+    #icon { width: 34px; height: 34px; object-fit: contain; }
+    #name { font-size: 15px; font-weight: 600; color: #e8c67c; }
+    #detail { color: #9ca5b6; font-size: 12px; }
+    #photo { height: 92px; background: #1a2130 center / cover; }
+    #map { flex: 1; background: #0b1520; }
+    #keys { padding: 5px 10px; color: #9ca5b6; font-size: 12px; text-align: center; }
+    .player { border: 2px solid #fff; border-radius: 50%; background: #49d17d; box-shadow: 0 0 0 5px rgba(73, 209, 125, .3); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="info">
+    <img id="icon" alt="" hidden>
+    <div>
+      <div id="name">Rota yok</div>
+      <div id="detail"></div>
+    </div>
+  </div>
+  <div id="photo" hidden></div>
+  <div id="map"></div>
+  <div id="keys"></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="i18n.js"></script>
+  <script src="mini.js"></script>
+</body>
+</html>

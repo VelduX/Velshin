@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VelShin</title>
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Cinzel:wght@600&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="map"></main>
+
+  <aside class="panel">
+    <header class="brand">
+      <div>
+        <h1>VelShin</h1>
+        <p>Resmi olmayan yerel araç</p>
+      </div>
+      <div id="positionChip" class="chip" data-status="off"><span class="pulse"></span><span id="positionText">Konum kapalı</span></div>
+    </header>
+
+    <select id="mapSelect" aria-label="Harita"></select>
+    <p id="serverError" class="error" hidden></p>
+    <p id="updateNotice" class="warning" hidden>Yeni sürüm hazır. <button class="restart">Yeniden başlat</button></p>
+
+    <nav class="tabs">
+      <button data-tab="explore" class="active">Keşif</button>
+      <button data-tab="route">Rota</button>
+      <button data-tab="filters">Filtre</button>
+      <button data-tab="account">Hesap</button>
+      <button data-tab="settings">Ayarlar</button>
+    </nav>
+
+    <section id="tab-explore" class="tab">
+      <div class="summary">
+        <div><strong id="sumOpen">0</strong><span>Açık</span></div>
+        <div><strong id="sumDone">0</strong><span>Toplandı</span></div>
+      </div>
+      <label class="setting"><span>Toplananları gizle</span><input type="checkbox" data-setting="hideCollected"></label>
+      <div id="regions"></div>
+    </section>
+
+    <section id="tab-route" class="tab" hidden>
+      <div class="card">
+        <h2>Aktif rota</h2>
+        <p id="routeStatus" class="hint"></p>
+        <div id="routeProgress" class="bar"><div></div></div>
+        <div id="routeButtons" class="grid-2" hidden>
+          <button id="routeDone" class="primary">Aldım · H</button>
+          <button id="routeSkip">Atla · N</button>
+          <button id="routeBack">Geri · K</button>
+          <button id="routeMini">Mini pencere</button>
+          <button id="routeStop" class="ghost span-2">Rotayı bitir</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>Yakınındakiler</h2>
+        <p id="nearbyHint" class="hint"></p>
+        <div id="nearby"></div>
+      </div>
+      <p class="hint">Rota yokken H sana en yakın açık noktayı işaretler.</p>
+    </section>
+
+    <section id="tab-filters" class="tab" hidden>
+      <input id="filterSearch" type="search" placeholder="Kategori ara" aria-label="Kategori ara">
+      <div id="filters"></div>
+    </section>
+
+    <section id="tab-account" class="tab" hidden>
+      <div class="card">
+        <h2>Oculus sayımı</h2>
+        <table id="oculi"></table>
+        <button id="refreshAccount">HoYoLAB'dan çek</button>
+        <p id="accountStatus" class="hint"></p>
+      </div>
+      <div class="card">
+        <h2>AppSample'dan aktar</h2>
+        <ol class="steps">
+          <li><a href="https://genshin-impact-map.appsample.com/" target="_blank" rel="noopener">Siteyi aç</a>, Google ile giriş yap.</li>
+          <li><button id="copyExport" type="button">Kodu kopyala</button></li>
+          <li>Sitede F12 > Console sekmesine yapıştırıp Enter'a bas. Uyarı çıkarsa önce şunu yaz: <code>allow pasting</code></li>
+          <li>İnen <code>appsample-found.json</code> dosyasını seç:</li>
+        </ol>
+        <input id="appsampleFile" type="file" accept=".json" aria-label="AppSample dosyası">
+        <p id="appsampleStatus" class="hint"></p>
+      </div>
+      <div class="card">
+        <h2>Resmi siteden aktar</h2>
+        <p class="hint">HoYoLAB haritasında işaretlediklerin bu hesaptan okunur ve "toplandı" olarak eklenir.</p>
+        <button id="importOfficial">İşaretleri aktar</button>
+        <p id="importStatus" class="hint"></p>
+      </div>
+      <div class="card">
+        <h2>Keşif yüzdeleri</h2>
+        <div id="exploration"></div>
+      </div>
+    </section>
+
+    <section id="tab-settings" class="tab" hidden>
+      <div class="card settings">
+        <h2>Harita</h2>
+        <label class="setting"><span>Nokta boyutu</span>
+          <select data-setting="pinSize"><option value="10">Küçük</option><option value="12">Orta</option><option value="15">Büyük</option></select></label>
+        <label class="setting"><span>Kümeleme</span>
+          <select data-setting="clusterZoom"><option value="-1">Erken</option><option value="-2">Normal</option><option value="-3">Geç</option><option value="-99">Kapalı</option></select></label>
+      </div>
+      <div class="card settings">
+        <h2>Takip</h2>
+        <label class="setting"><span>Beni takip et</span><input type="checkbox" data-setting="follow"></label>
+        <label class="setting"><span>Oyuncuya yakınlaşma</span>
+          <select data-setting="followZoom"><option value="-2">Uzak</option><option value="-1">Orta</option><option value="0">Yakın</option><option value="1">Çok yakın</option></select></label>
+      </div>
+      <div class="card settings">
+        <h2>Otomatik işaretleme</h2>
+        <label class="setting" title="Etkileşim tuşu loot için de kullanıldığından varsayılan olarak balon sorar"><span>Sandık açınca</span>
+          <select data-setting="autoChest" data-text="1"><option value="ask">Balon sorsun</option><option value="off">Hiçbir şey yapma</option></select></label>
+        <label class="setting"><span>İşaretleyince ses çıkar</span><input type="checkbox" data-setting="autoSound"></label>
+        <p class="hint">Sandığın yanında etkileşim tuşuna basınca balon sorar, işaretleme tuşuyla onaylarsın. Loot yaptıysan yok say. Yanlışsa Geri al tuşuna bas.</p>
+      </div>
+      <div class="card settings">
+        <h2>Oyun içi katman</h2>
+        <label class="setting"><span>Katmanı göster</span><input type="checkbox" data-setting="overlayOn"></label>
+        <label class="setting" title="Açıkken Discord ekran paylaşımında da görünür"><span>Yayında göster</span><input id="shareToggle" type="checkbox"></label>
+        <label class="setting"><span>Sandıklar</span><input type="checkbox" data-setting="overlayChest"></label>
+        <label class="setting"><span>Oculuslar</span><input type="checkbox" data-setting="overlayOculus"></label>
+        <label class="setting"><span>Bulmaca sandıkları</span><input type="checkbox" data-setting="overlayPuzzle"></label>
+        <label class="setting" title="Haritayı (M) açınca açık noktaları da üstüne çizer"><span>Büyük haritada göster</span><input type="checkbox" data-setting="overlayBig"></label>
+        <label class="setting" title="Nokta kartında önce hangi sitenin fotoğrafları ve açıklaması gelsin; onda yoksa öbürü"><span>Kart görselleri</span>
+          <select data-setting="cardSource" data-text="1"><option value="appsample">AppSample</option><option value="hoyolab">HoYoLAB</option></select></label>
+        <label class="setting"><span>İkon boyutu</span>
+          <select data-setting="overlayBadge"><option value="14">Küçük</option><option value="18">Orta</option><option value="24">Büyük</option></select></label>
+        <label class="setting"><span>Saydamlık</span>
+          <select data-setting="overlayAlpha"><option value="100">Yok</option><option value="85">Az</option><option value="65">Orta</option><option value="45">Çok</option></select></label>
+      </div>
+      <div class="card settings">
+        <h2>Balon</h2>
+        <label class="setting"><span>Balonu göster</span><input type="checkbox" data-setting="overlayBubble"></label>
+        <label class="setting" title="Oyundaki balonda kim konuşsun"><span>Karakter</span>
+          <span class="face-pick"><img id="bubbleFacePreview" class="face-preview" alt=""><select data-setting="bubbleFace" data-text="1" id="bubbleFace"></select></span></label>
+        <label class="setting" title="Rota varken sıradaki hedefi, mesafeyi ve ilerlemeyi gösterir"><span>Rota rehberi</span><input type="checkbox" data-setting="overlayGuide"></label>
+        <label class="setting" title="Rota hedefine ya da takip ettiğin noktaya minimapte düz bir nokta çizgisi çeker"><span>Takip çizgisi</span><input type="checkbox" data-setting="overlayTrail"></label>
+        <label class="setting" title="Açık bir noktaya yaklaşınca işaretleme tuşunu hatırlatır"><span>Yakın nokta ipucu</span><input type="checkbox" data-setting="overlayHint"></label>
+        <label class="setting" title="Rota yokken yakındaki yeni noktayı yön ve mesafeyle söyler"><span>Gezerken uyar</span><input type="checkbox" data-setting="overlayRoam"></label>
+        <label class="setting"><span>Uyarı mesafesi</span>
+          <select data-setting="roamRadius"><option value="60">Yakın</option><option value="120">Orta</option><option value="200">Uzak</option></select></label>
+        <p class="hint">Balonu oyunda Alt basılıyken sürükleyerek taşırsın.</p>
+        <label class="setting" title="Rota başlayınca mini pencereyi ikinci ekranda açar"><span>Rotada mini pencere</span><input type="checkbox" data-setting="overlayMini"></label>
+      </div>
+      <div class="card settings">
+        <h2>Tuş atamaları</h2>
+        <p id="adminWarning" class="warning" hidden>Takip yönetici olarak çalışmıyor, oyun içinde tuşlar algılanmaz. Uygulamayı kapatıp açarken Windows onayını kabul et.</p>
+        <div class="setting"><span>Etkileşim (oyundaki F tuşun)</span><button class="key" data-key="keyInteract"></button></div>
+        <div class="setting"><span>İşaretle, Aldım</span><button class="key" data-key="keyDone"></button></div>
+        <div class="setting"><span>Atla</span><button class="key" data-key="keySkip"></button></div>
+        <div class="setting"><span>Geri al</span><button class="key" data-key="keyBack"></button></div>
+        <div class="setting"><span>Katmanı aç, kapat</span><button class="key" data-key="keyOverlay"></button></div>
+        <div class="setting"><span>Nokta kartı (fotoğraf)</span><button class="key" data-key="keyCard"></button></div>
+        <div class="setting"><span>Oyun içi ayarlar</span><button class="key" data-key="keyMenu"></button></div>
+        <div class="setting"><span>Noktayı takip et</span><button class="key" data-key="keyFollow"></button></div>
+        <p class="hint">Değiştirmek için düğmeye tıkla ve tuşa bas. Esc iptal eder. Tuşlar sadece oyun öndeyken çalışır, başka programlarda yazmayı engellemez.</p>
+      </div>
+      <div class="card">
+        <h2>Sitedeki kısayollar</h2>
+        <dl class="keys">
+          <dt>V / B / E</dt><dd>Gezin, fırça, silgi</dd>
+          <dt>F</dt><dd>Oyuncuyu bul</dd>
+          <dt>P</dt><dd>Paneli aç, kapat</dd>
+          <dt>Ctrl+Z</dt><dd>Son işlemi geri al</dd>
+        </dl>
+      </div>
+      <div class="card settings">
+        <h2>Uygulama</h2>
+        <label class="setting"><span>Dil / Language</span>
+          <select data-setting="language" data-text="1"><option value="tr">Türkçe</option><option value="en">English</option></select></label>
+        <label class="setting"><span>Ses seviyesi</span>
+          <select data-setting="soundVolume"><option value="0">Kapalı</option><option value="15">Kısık</option><option value="35">Normal</option><option value="70">Yüksek</option></select></label>
+        <div class="setting"><span>Sunucu ve katman</span><button class="restart">Yeniden başlat</button></div>
+        <div class="setting"><select id="backupList" aria-label="Yedek"></select><button id="restoreBackup">Geri yükle</button></div>
+        <p class="hint">İşaretlerin her gün otomatik yedeklenir, son 7 gün saklanır. Geri yüklemeden önce şimdiki hâli de yedeklenir.</p>
+      </div>
+    </section>
+  </aside>
+  <button id="panelToggle" class="panel-toggle" aria-label="Paneli aç veya kapat">‹</button>
+
+  <aside id="pointCard" class="point-card" hidden>
+    <button id="pointClose" class="close" aria-label="Kapat">×</button>
+    <div id="pointImage" class="point-image"></div>
+    <div class="point-body">
+      <div class="point-title"><img id="pointIcon" alt=""><div><h3 id="pointName"></h3><span id="pointState"></span></div></div>
+      <p id="pointText"></p>
+      <button id="pointToggle" class="primary"></button>
+    </div>
+  </aside>
+
+  <div class="toolbar">
+    <div class="modes">
+      <button data-mode="pan" title="V">Gezin</button>
+      <button data-mode="brush" title="B">Fırça</button>
+      <button data-mode="erase" title="E">Silgi</button>
+    </div>
+    <input id="brushSize" type="range" min="15" max="200" value="60" aria-label="Fırça boyutu">
+    <button id="undo" title="Ctrl+Z">Geri al</button>
+    <button id="followButton" class="follow" title="Açılınca oyuncuya yakınlaşır">Beni takip et</button>
+    <button id="findButton" title="F">Oyuncuyu bul</button>
+  </div>
+  <div id="toast" hidden></div>
+  <div id="brushCursor" hidden></div>
+  <div id="hoverTip" hidden></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="i18n.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

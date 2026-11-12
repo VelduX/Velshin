@@ -1,0 +1,10 @@
+hoyolab.json
+appsample-found.json
+*.log
+progress.json
+progress.tmp
+data/
+__pycache__/
+.venv/
+*.tmp
+*.tmp.png
