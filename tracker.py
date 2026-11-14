@@ -25,6 +25,9 @@ LAYER_PAD = 80  # pixels of black around a floor, so the minimap still fits at i
 LAYER_MARGIN = 150  # map units around a floor where it is still tried
 LAYER_SWITCH_LEAD = 0.05  # another layer must beat the current one by this much
 LAYER_SURE_SCORE, LAYER_MIN_LEAD = 0.75, 0.1  # real floors scored 0.65-0.92 and led other floors by 0.17 or more
+# Far ahead of every other spot also counts when twice in a row: on the Frost Moon the game tints a zone orange and
+# the real spot scored 0.575 while leading by 0.197 (2026-11-14), so the score alone lost the player there for minutes
+LAYER_LEAD_SCORE, LAYER_STRONG_LEAD = 0.5, 0.15
 SURFACE_MAP = 2  # Teyvat; floors lie inside it, the separate maps have their own coordinates
 LAYER_SCAN_SECONDS = 0.15  # per tick; a whole scan at half detail takes about 2 s, so it is spread over ticks
 LAYER_CANDIDATES = 5  # layers whose best spot is checked again at full detail
@@ -49,12 +52,19 @@ JUMP_CONFIRM_SECONDS = 0.8
 JUMP_RECORD_LIMIT = 30
 LOST_RECORD_LIMIT = 30  # minimaps kept from the moments tracking was lost in play, newest kept
 CITY_CANDIDATES = 6
+# The whole surface is scanned at half detail first and only the best spots at full: the full scan took 7.8 s once
+# Teyvat grew to 9216x8192 coarse pixels (2026-11-10), and the tracker stands still while it runs
+SURFACE_CANDIDATES, SURFACE_REFINE_UNITS = 8, 48
 LOCAL_MIN_SCORE = 0.6  # below this a near match may be a wrong lock, so it does not count
 LOCAL_REACH = 180  # map units the player can move between frames
 # A weak match still holds when it is near and far ahead of any other spot: measured 2026-11-04, bright grass seen
 # through the minimap's edge dropped real locks to 0.48-0.59 while they led by 0.21+; of 3960 searches in wrong
 # places, 0.03% passed this, against 5% that pass LOCAL_MIN_SCORE alone
 LOCAL_KEEP_SCORE, LOCAL_KEEP_LEAD, LOCAL_KEEP_UNITS = 0.42, 0.15, 40
+# Once lost, the map the player was on is searched widely around the last spot first, at full detail: walking into
+# a tinted zone of the Frost Moon lost the player 430 units on, where the whole-world scan never ranked the spot
+NEAR_LOST_SECONDS, NEAR_LOST_EVERY, NEAR_LOST_REACH, NEAR_LOST_AGREE = 60, 0.5, 900, 80  # at 1500 the real spot no longer led by 0.15
+NEAR_ONLY_SECONDS = 3  # only the wide search at first: a whole-world search in between held the tracker for 7 s
 MIN_DETAIL = 7  # flat minimaps (open sea) match everywhere
 ICON_SATURATION, ICON_BRIGHTNESS, ICON_SHADOW = 22, 225, 35
 ARROW_HUE = (88, 105)
@@ -639,6 +649,8 @@ class Locator:
         self.normal_size = template_size(UNITS_PER_MINIMAP_PIXEL, COARSE_SCALE)
         self.city_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, FINE_SCALE)
         self.scout_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, COARSE_SCALE)
+        self.half = cv2.resize(self.coarse, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)  # for the first look
+        self.half_size = template_size(UNITS_PER_MINIMAP_PIXEL, COARSE_SCALE * 2)
         self.circles = {size: build_mask(size) for size in (self.normal_size, self.city_size, self.scout_size)}
         data_dir = Path(mosaic_path).parent
         self.layer_folder = data_dir / "layers"
@@ -662,6 +674,9 @@ class Locator:
         self.resume_until = 0
         self.next_waypoint = 0
         self.doubts = 0
+        self.lost_near = None  # (layer, spot, when) the player was last sure of, searched widely for a while
+        self.near_candidate = None
+        self.next_near = 0
 
     def template_from(self, minimap_bgr, size):
         frame = minimap_bgr.shape[0]
@@ -769,13 +784,15 @@ class Locator:
         rival = next((r[0] for r in results[1:]
                       if r[4].map != layer.map or np.hypot(r[2][0] - found[0], r[2][1] - found[1]) > 2 * LOCAL_REACH), 0)
         lead = min(lead, score - rival)
-        if score < GLOBAL_MIN_SCORE or lead < LAYER_MIN_LEAD:
+        plain = score >= GLOBAL_MIN_SCORE and lead >= LAYER_MIN_LEAD
+        clear = score >= LAYER_LEAD_SCORE and lead >= LAYER_STRONG_LEAD
+        if not plain and not clear:
             self.layer_candidate = None
             return None, score
         candidate = self.layer_candidate
         agrees = candidate and candidate[0] is layer and np.hypot(found[0] - candidate[1][0], found[1] - candidate[1][1]) < 400
         self.layer_candidate = (layer, found)
-        if agrees or score >= LAYER_SURE_SCORE:
+        if agrees or (plain and score >= LAYER_SURE_SCORE):
             return self.accept(found, score, zoom, layer)
         return None, score
 
@@ -889,6 +906,7 @@ class Locator:
                 return self.position, score
         self.jump = None
         self.scan = None
+        self.lost_near = None
         self.position, self.misses, self.zoom, self.layer = position, 0, zoom, layer
         return position, score
 
@@ -918,10 +936,19 @@ class Locator:
             self.misses += 1
             if self.misses < LOST_AFTER_MISSES:
                 return self.position, score
+            self.lost_near = (self.layer, self.position, now)
+            on_teyvat = self.map == SURFACE_MAP  # Teyvat's waypoints say nothing on a separate map
             self.position, self.layer = None, None
-            found, waypoint_score, zoom = self.search_waypoints(minimap_bgr, normal, normal_mask)
+            found, waypoint_score, zoom = self.search_waypoints(minimap_bgr, normal, normal_mask) if on_teyvat else (None, 0, 1)
             if found:
                 return self.accept(found, waypoint_score, zoom)
+        if self.lost_near and now - self.lost_near[2] < NEAR_LOST_SECONDS and now >= self.next_near:
+            self.next_near = now + NEAR_LOST_EVERY
+            found = self.search_lost_near(minimap_bgr, normal, normal_mask)
+            if found:
+                return found
+        if self.lost_near and now - self.lost_near[2] < NEAR_ONLY_SECONDS:
+            return None, score
         if self.scan:
             return self.scan_layers(minimap_bgr, now)
         if now < self.next_global:
@@ -931,8 +958,44 @@ class Locator:
         self.next_global = now + GLOBAL_PAUSE + time.time() - started
         return position, score
 
+    def search_lost_near(self, minimap_bgr, normal, normal_mask):
+        """Wide search on the map the player was lost on; a weak match far ahead of the rest counts when two agree."""
+        layer, spot, _ = self.lost_near
+        if layer:
+            found, score, lead, zoom = self.search_layer(layer, minimap_bgr, spot, NEAR_LOST_REACH)
+        else:
+            (found, score, lead), zoom = self.search(self.coarse, COARSE_SCALE, normal, normal_mask, spot, NEAR_LOST_REACH), 1
+        if not found or score < LAYER_LEAD_SCORE or lead < LAYER_STRONG_LEAD:
+            self.near_candidate = None
+            return None
+        candidate, self.near_candidate = self.near_candidate, found
+        if score >= LAYER_SURE_SCORE or (candidate and np.hypot(found[0] - candidate[0], found[1] - candidate[1]) < NEAR_LOST_AGREE):
+            self.lost_near = self.near_candidate = None
+            return self.accept(found, score, zoom, layer)
+        return None
+
+    def search_surface(self, minimap_bgr, normal, normal_mask):
+        """The whole surface: the best few spots of a half detail scan, each checked at full detail. Returns (position, score, lead)."""
+        small, small_mask = self.template_from(minimap_bgr, self.half_size)
+        scores = score_map(self.half, small, small_mask)
+        half = self.half_size / 2
+        results = []
+        for _ in range(SURFACE_CANDIDATES):
+            _, _, _, peak = cv2.minMaxLoc(scores)
+            cv2.circle(scores, peak, self.half_size, -1, -1)
+            around = ((peak[0] + half) * COARSE_SCALE * 2, (peak[1] + half) * COARSE_SCALE * 2)
+            found, score, _ = self.search(self.coarse, COARSE_SCALE, normal, normal_mask, around, SURFACE_REFINE_UNITS)
+            if found:
+                results.append((score, found))
+        if not results:
+            return None, 0, 0
+        results.sort(key=lambda r: r[0], reverse=True)
+        score, found = results[0]
+        rival = next((r[0] for r in results[1:] if np.hypot(r[1][0] - found[0], r[1][1] - found[1]) > 2 * LOCAL_REACH), 0)
+        return found, score, score - rival
+
     def search_everywhere(self, minimap_bgr, normal, normal_mask):
-        found, score, self.lead = self.search(self.coarse, COARSE_SCALE, normal, normal_mask)
+        found, score, self.lead = self.search_surface(minimap_bgr, normal, normal_mask)
         if found and score >= GLOBAL_MIN_SCORE and self.lead >= MIN_LEAD:
             agrees = self.candidate and np.hypot(found[0] - self.candidate[0], found[1] - self.candidate[1]) < 400
             self.candidate = found
