@@ -3,6 +3,7 @@ import ctypes
 import io
 import queue
 import threading
+import time
 import tkinter
 import urllib.request
 from ctypes import wintypes
@@ -11,14 +12,15 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+import paths
 from i18n import tr
 
 FACE_URLS = (
     "https://enka.network/ui/UI_AvatarIcon_Paimon.png",
     "https://gi.yatta.moe/assets/UI/UI_AvatarIcon_Paimon.png",
 )
-FACE_FILE = Path(__file__).parent / "data" / "paimon_face.png"
-FACE_DIR = Path(__file__).parent / "data" / "faces"
+FACE_FILE = paths.DATA_DIR / "paimon_face.png"
+FACE_DIR = paths.DATA_DIR / "faces"
 FACE_URL = "https://gi.yatta.moe/assets/UI/{}.png"
 PAIMON = "UI_AvatarIcon_Paimon"
 FACE_KEEP = 96  # pixels; the bubble draws a face at most 88 (at 1440p)
@@ -26,19 +28,21 @@ FONT_BOLD, FONT_REGULAR = r"C:\Windows\Fonts\segoeuib.ttf", r"C:\Windows\Fonts\s
 FONT_ITALIC, FONT_ICON = r"C:\Windows\Fonts\segoeuii.ttf", r"C:\Windows\Fonts\SegoeIcons.ttf"
 SUPERSAMPLE = 2
 
-CARD = (42, 50, 60, 240)  # the game's map panel colors
+CARD = (42, 50, 60, 240)  # native Genshin map panel colors
 EDGE = (72, 81, 98, 255)
 GOLD = (211, 188, 142, 255)
+GOLD_BRIGHT = (224, 202, 156, 255)
 TEXT = (236, 229, 216, 255)
 SOFT_TEXT = (180, 184, 190, 255)
 KEY_FILL = (236, 229, 216, 255)
-KEY_TEXT = (73, 83, 102, 255)
-TRACK = (255, 255, 255, 34)
+KEY_EDGE = (236, 229, 216, 255)
+KEY_TEXT = (52, 60, 74, 255)
+TRACK = (74, 82, 98, 255)  # opaque recessed track (prevents alpha-replace white bar)
 
-WIDTH, FACE, PAD = 330, 66, 14  # sizes at 1080p
-CARD_WIDTH, CARD_PHOTO_HEIGHT = 340, 190
+WIDTH, FACE, PAD = 356, 66, 14
+CARD_WIDTH, CARD_PHOTO_HEIGHT = 348, 194
 CARD_CLOSE = 30  # the cross in the photo's top right corner
-MARGIN = 14  # room for the shadow
+MARGIN = 14  # room for soft drop shadow
 
 GWL_EXSTYLE = -20
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x00080000, 0x00000020
@@ -46,6 +50,8 @@ WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x00000080, 0x08000000
 WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x00, 0x11
 ULW_ALPHA = 2
 FADE_STEP = 40
+HWND_TOPMOST, SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE = -1, 0x1, 0x2, 0x10
+RAISE_SECONDS = 1.0
 
 
 def face_file(icon):
@@ -103,12 +109,21 @@ def round_face(size, icon=PAIMON):
     canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     mask = Image.new("L", (size, size), 0)
     ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
-    disc = Image.new("RGBA", (size, size), (52, 61, 84, 255))
+    disc = Image.new("RGBA", (size, size), (42, 50, 60, 255))
     disc.alpha_composite(face)
     canvas.paste(disc, (0, 0), mask)
-    ring = max(size // 24, 2)
+    ring = max(size // 26, 2)
     ImageDraw.Draw(canvas).ellipse((1, 1, size - 2, size - 2), outline=GOLD, width=ring)
     return canvas
+
+
+def obsidian_panel(canvas_size, card, radius, px):
+    """Creates a clean native-Genshin slate card with soft drop shadow."""
+    shadow = Image.new("RGBA", (max(canvas_size[0] // 4, 1), max(canvas_size[1] // 4, 1)), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rounded_rectangle([v // 4 for v in card], max(radius // 4, 1), fill=(0, 0, 0, 145))
+    image = shadow.filter(ImageFilter.GaussianBlur(max(px(5) / 4, 1))).resize(canvas_size, Image.BILINEAR)
+    ImageDraw.Draw(image).rounded_rectangle(card, radius, fill=CARD, outline=EDGE, width=max(px(1), 1))
+    return image
 
 
 def bubble_size(scale):
@@ -148,14 +163,8 @@ def render_card(content, scale):
     height = photo_height + pad * 2 + px(26) + px(19) * len(caption) + (px(6) if caption else 0) + px(20) * len(lines) + px(6)
     canvas_size = (width + margin * 2, height + margin * 2)
     card = (margin, margin, margin + width, margin + height)
-    radius = px(8)
-
-    shadow = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle(card, radius, fill=(0, 0, 0, 120))
-    image = shadow.filter(ImageFilter.GaussianBlur(px(5)))
-    body = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    ImageDraw.Draw(body).rounded_rectangle(card, radius, fill=CARD, outline=EDGE, width=max(px(1), 1))
-    image.alpha_composite(body)
+    radius = px(12)
+    image = obsidian_panel(canvas_size, card, radius, px)
 
     photo = content.get("photo")
     if photo and Path(photo).exists():
@@ -261,16 +270,8 @@ def render(content, scale):
 
     left, top = margin, margin
     card = (left, top, left + width, top + height)
-    radius = px(8)
-
-    shadow = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    ImageDraw.Draw(shadow).rounded_rectangle(card, radius, fill=(0, 0, 0, 120))
-    image = shadow.filter(ImageFilter.GaussianBlur(px(5)))
-
-    body = Image.new("RGBA", canvas_size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(body)
-    draw.rounded_rectangle(card, radius, fill=CARD, outline=EDGE, width=max(px(1), 1))
-    image.alpha_composite(body)
+    radius = px(12)
+    image = obsidian_panel(canvas_size, card, radius, px)
 
     draw = ImageDraw.Draw(image)
     face = round_face(face_size, content.get("face", PAIMON))
@@ -285,15 +286,15 @@ def render(content, scale):
     corner = content.get("corner")
     corner_width = note_width = 0
     if corner:  # the info key, out of the way of the other keys
-        chip_width = max(int(draw.textlength(corner, font=key_font)) + px(14), px(24))
+        chip_width = max(int(draw.textlength(corner, font=key_font)) + px(16), px(26))
         chip = (text_right - chip_width, y, text_right, y + px(22))
-        draw.rounded_rectangle(chip, px(6), fill=KEY_FILL)
+        draw.rounded_rectangle(chip, px(6), fill=KEY_FILL, outline=KEY_EDGE, width=max(px(1), 1))
         draw.text(((chip[0] + chip[2]) / 2, y + px(11)), corner, font=key_font, fill=KEY_TEXT, anchor="mm")
         draw.text((text_right, y + px(25)), tr("Bilgi"), font=label_font, fill=SOFT_TEXT, anchor="ra")
         corner_width = chip_width + px(8)
         note_width = int(draw.textlength(tr("Bilgi"), font=label_font)) + px(8)
-    title_width = text_right - text_left - corner_width - (px(58) if count else 0)
-    draw.text((text_left, y), fit_text(draw, content["title"], title_font, title_width), font=title_font, fill=GOLD)
+    title_width = text_right - text_left - corner_width - (px(54) if count else 0)
+    draw.text((text_left, y), fit_text(draw, content["title"], title_font, title_width), font=title_font, fill=GOLD_BRIGHT)
     if count:
         draw.text((text_right - corner_width, y + px(2)), count, font=label_font, fill=SOFT_TEXT, anchor="ra")
     y += px(23)
@@ -301,19 +302,19 @@ def render(content, scale):
     y += px(26)
 
     if progress is not None:
-        bar = (text_left, y, text_right, y + px(4))
-        draw.rounded_rectangle(bar, px(2), fill=TRACK)
+        bar = (text_left, y, text_right, y + px(5))
+        draw.rounded_rectangle(bar, px(2.5), fill=TRACK)
         filled = text_left + int((text_right - text_left) * max(min(progress, 1), 0))
         if filled > text_left + px(4):
-            draw.rounded_rectangle((text_left, y, filled, y + px(4)), px(2), fill=GOLD)
-        y += px(10)
+            draw.rounded_rectangle((text_left, y, filled, y + px(5)), px(2.5), fill=GOLD_BRIGHT)
+        y += px(11)
 
     for row in rows:
         x = text_left
         for key, label in row:
-            key_width = int(draw.textlength(key, font=key_font)) + px(14)
-            key_box = (x, y, x + max(key_width, px(24)), y + px(22))
-            draw.rounded_rectangle(key_box, px(6), fill=KEY_FILL)
+            key_width = int(draw.textlength(key, font=key_font)) + px(16)
+            key_box = (x, y, x + max(key_width, px(26)), y + px(22))
+            draw.rounded_rectangle(key_box, px(6), fill=KEY_FILL, outline=KEY_EDGE, width=max(px(1), 1))
             draw.text(((key_box[0] + key_box[2]) / 2, y + px(11)), key, font=key_font, fill=KEY_TEXT, anchor="mm")
             x = key_box[2] + px(6)
             draw.text((x, y + px(11)), label, font=label_font, fill=SOFT_TEXT, anchor="lm")
@@ -354,6 +355,7 @@ class Bubble:
         user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
         user32.UpdateLayeredWindow.argtypes = [wintypes.HWND, wintypes.HDC, ctypes.c_void_p, ctypes.c_void_p, wintypes.HDC,
                                                ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
         self.handle = user32.GetParent(self.window.winfo_id())
         style = user32.GetWindowLongW(self.handle, GWL_EXSTYLE)
         user32.SetWindowLongW(self.handle, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)
@@ -376,6 +378,7 @@ class Bubble:
         self.size = (1, 1)
         self.alpha = 0
         self.target = 0
+        self.raised = 0.0
 
     def set_clickable(self, clickable):
         """Lets the mouse reach the bubble while it is being moved."""
@@ -426,6 +429,10 @@ class Bubble:
         self.position = position
         self.prepare(content, scale)
         self.step()
+        now = time.time()
+        if now - self.raised > RAISE_SECONDS:
+            ctypes.windll.user32.SetWindowPos(self.handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
+            self.raised = now
 
     def hide(self):
         self.target = 0

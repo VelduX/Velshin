@@ -494,6 +494,12 @@ const POSITION_TEXT = {
 function renderPosition(position) {
   if (position.admin !== undefined) $("adminWarning").hidden = position.admin;
   if (position.stale !== undefined) $("updateNotice").hidden = !position.stale;
+  if (position.version && $("versionLabel")) $("versionLabel").textContent = `${t("Sürüm")} v${position.version}`;
+  const rel = position.release;
+  if (rel && $("releaseNotice")) {
+    $("releaseNotice").hidden = !rel.available;
+    if (rel.available) $("releaseText").textContent = t("Yeni sürüm hazır: v{0}", rel.latest);
+  }
   if (position.notice && position.notice !== renderPosition.notice) showToast(position.notice);
   renderPosition.notice = position.notice;
   if (position.overlay !== undefined && position.overlay !== state.settings.overlayOn) {
@@ -1215,6 +1221,29 @@ async function start() {
     if (control.dataset.setting === "language") saved.then((r) => r.ok && location.reload());
   }));
   $("shareToggle").addEventListener("change", () => fetch("/api/overlay/share", { method: "POST" }));
+  $("toggleInGameMenu")?.addEventListener("click", () => fetch("/api/overlay/menu", { method: "POST" }));
+  $("checkRelease")?.addEventListener("click", async () => {
+    showToast(t("Güncelleme kontrol ediliyor…"));
+    const info = await fetch("/api/update/check", { method: "POST" }).then((r) => r.json()).catch(() => null);
+    if (!info) return showToast(t("Sunucuya ulaşılamıyor."));
+    if (info.available) {
+      $("releaseNotice").hidden = false;
+      $("releaseText").textContent = t("Yeni sürüm hazır: v{0}", info.latest);
+      showToast(t("Yeni sürüm hazır: v{0}", info.latest));
+    } else {
+      showToast(t("Zaten güncel (v{0}).", info.current));
+    }
+  });
+  $("installRelease")?.addEventListener("click", async () => {
+    const btn = $("installRelease");
+    btn.disabled = true;
+    showToast(t("Güncelleme indiriliyor, bitince yeniden açılacak…"));
+    const res = await fetch("/api/update/install", { method: "POST" }).then((r) => r.json()).catch(() => ({ error: t("İndirme başarısız.") }));
+    if (res.error) {
+      showToast(res.error);
+      btn.disabled = false;
+    }
+  });
   map.on("dragstart", () => { state.followPausedUntil = Date.now() + FOLLOW_PAUSE_MS; });
   $("filterSearch").addEventListener("input", (e) => {
     state.filterText = e.target.value;

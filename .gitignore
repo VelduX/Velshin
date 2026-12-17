@@ -8,3 +8,6 @@ __pycache__/
 .venv/
 *.tmp
 *.tmp.png
+build/
+dist/
+*.spec

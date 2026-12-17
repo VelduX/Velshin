@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>VelShin</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="/app.ico" type="image/x-icon">
+  <link rel="shortcut icon" href="/app.ico" type="image/x-icon">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Cinzel:wght@600&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
@@ -25,6 +26,7 @@
     <select id="mapSelect" aria-label="Harita"></select>
     <p id="serverError" class="error" hidden></p>
     <p id="updateNotice" class="warning" hidden>Yeni sürüm hazır. <button class="restart">Yeniden başlat</button></p>
+    <p id="releaseNotice" class="warning" hidden><span id="releaseText">Yeni sürüm hazır.</span> <button id="installRelease" type="button">Güncelle</button></p>
 
     <nav class="tabs">
       <button data-tab="explore" class="active">Keşif</button>
@@ -117,6 +119,8 @@
         <h2>Otomatik işaretleme</h2>
         <label class="setting" title="Etkileşim tuşu loot için de kullanıldığından varsayılan olarak balon sorar"><span>Sandık açınca</span>
           <select data-setting="autoChest" data-text="1"><option value="ask">Balon sorsun</option><option value="off">Hiçbir şey yapma</option></select></label>
+        <label class="setting" title="Oculus toplayınca sol kenardaki bildirim ikonunu algılayıp otomatik işaretler"><span>Oculus alınca</span>
+          <select data-setting="autoOculus" data-text="1"><option value="auto">Otomatik işaretle</option><option value="ask">Balon sorsun</option><option value="off">Kapalı</option></select></label>
         <label class="setting"><span>İşaretleyince ses çıkar</span><input type="checkbox" data-setting="autoSound"></label>
         <p class="hint">Sandığın yanında etkileşim tuşuna basınca balon sorar, işaretleme tuşuyla onaylarsın. Loot yaptıysan yok say. Yanlışsa Geri al tuşuna bas.</p>
       </div>
@@ -128,6 +132,8 @@
         <label class="setting"><span>Oculuslar</span><input type="checkbox" data-setting="overlayOculus"></label>
         <label class="setting"><span>Bulmaca sandıkları</span><input type="checkbox" data-setting="overlayPuzzle"></label>
         <label class="setting" title="Haritayı (M) açınca açık noktaları da üstüne çizer"><span>Büyük haritada göster</span><input type="checkbox" data-setting="overlayBig"></label>
+        <label class="setting" title="Büyük haritayı kaydırırken ikonları geçici gizler"><span>Kaydırırken gizle</span><input type="checkbox" data-setting="overlayBigStill"></label>
+        <div class="setting"><span>Oyun içi ayar menüsü</span><button id="toggleInGameMenu" type="button">Aç / Kapat</button></div>
         <label class="setting" title="Nokta kartında önce hangi sitenin fotoğrafları ve açıklaması gelsin; onda yoksa öbürü"><span>Kart görselleri</span>
           <select data-setting="cardSource" data-text="1"><option value="appsample">AppSample</option><option value="hoyolab">HoYoLAB</option></select></label>
         <label class="setting"><span>İkon boyutu</span>
@@ -177,6 +183,8 @@
           <select data-setting="language" data-text="1"><option value="tr">Türkçe</option><option value="en">English</option></select></label>
         <label class="setting"><span>Ses seviyesi</span>
           <select data-setting="soundVolume"><option value="0">Kapalı</option><option value="15">Kısık</option><option value="35">Normal</option><option value="70">Yüksek</option></select></label>
+        <label class="setting" title="Kapalıyken VelShin sağ alttaki sistem tepsisinde başlar; harita istediğin zaman açılır"><span>Açılışta haritayı aç</span><input type="checkbox" data-setting="openMapOnStart"></label>
+        <div class="setting"><span id="versionLabel">Sürüm</span><button id="checkRelease" type="button">Güncelleme denetle</button></div>
         <div class="setting"><span>Sunucu ve katman</span><button class="restart">Yeniden başlat</button></div>
         <div class="setting"><select id="backupList" aria-label="Yedek"></select><button id="restoreBackup">Geri yükle</button></div>
         <p class="hint">İşaretlerin her gün otomatik yedeklenir, son 7 gün saklanır. Geri yüklemeden önce şimdiki hâli de yedeklenir.</p>

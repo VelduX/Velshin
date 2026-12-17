@@ -19,9 +19,11 @@ from pathlib import Path
 
 import backup
 import hotkeys
+import paths
 import route
 import updater
 import sounds
+import version
 
 try:
     import tracker
@@ -38,7 +40,8 @@ except ImportError:
 
 HOST = "127.0.0.1"
 PORT = 8765
-ROOT = Path(__file__).parent
+ROOT = paths.USER_DIR
+ASSETS = paths.ASSET_DIR
 PROGRESS_FILE = ROOT / "progress.json"
 LIKELY_BACKUP = ROOT / "data" / "likely-backup.json"
 BACKUP_DIR = ROOT / "data" / "backups"
@@ -91,14 +94,15 @@ DEFAULT_SETTINGS = {
     "hideCollected": False, "follow": True, "followZoom": -1, "pinSize": 12, "clusterZoom": -2, "panelOpen": True,
     "overlayBubble": True, "overlayGuide": True, "overlayHint": True, "overlayRoam": True, "roamRadius": 120,
     "bubbleX": -1, "bubbleY": -1, "gearX": -1, "gearY": -1, "overlayTrail": True, "overlayMini": True, "overlayAlpha": 100,
-    "autoChest": "ask", "autoSound": True, "soundVolume": 35,
+    "autoChest": "ask", "autoOculus": "auto", "autoSound": True, "soundVolume": 35,
     "overlayBigStill": True,  # icons on the opened map only once it stops moving
+    "openMapOnStart": False,  # opens the companion map window automatically on launch (otherwise stays in system tray)
     "cardSource": "appsample",  # whose photos and words lead on the pin card: "appsample" or "hoyolab"
     "bubbleFace": "UI_AvatarIcon_Paimon",  # who talks in the bubble: a character's icon name
     "language": "tr",  # of the menus, the bubble and the page: "tr" or "en"
     "overlayExtra": [],  # label ids switched on in the page filters beyond chests, oculi and puzzles
     "keyDone": 0x48, "keySkip": 0x4E, "keyBack": 0x4B, "keyOverlay": 0x38, "keyInteract": 0x46,  # H, N, K, 8, F
-    "keyCard": 0x36, "keyMenu": 0xC0, "keyFollow": 0x37,  # 6, `, 7: left hand stays on WASD; the game leaves them free in Teyvat
+    "keyCard": 0x36, "keyMenu": 0x39, "keyFollow": 0x37,  # 6, 9, 7: fits 60%/65% keyboards; free in Teyvat
 }
 OLD_DEFAULT_KEYS = (0x77, 0x78, 0x76)  # F8, F9, F7; F7 opens the furnishing screen in the game
 KEY_SETTINGS = {"keyDone": "done", "keySkip": "skip", "keyBack": "back", "keyOverlay": "overlay", "keyInteract": "interact",
@@ -118,6 +122,7 @@ MINI_MARGIN = 40
 MAP_REFRESH_DAYS = 7
 AREA_NAMES = {1: "Mondstadt", 2: "Liyue", 3: "Inazuma", 4: "Sumeru", 8: "Fontaine", 11: "Natlan", 13: "Nod-Krai", 16: "Snezhnaya"}
 CHEST_RADIUS = 12  # map units; how close the interact key must be pressed to a chest pin
+OCULUS_AUTO_RADIUS = 28  # map units; max distance to auto-mark an oculus when its pickup toast appears on the left
 AUTO_POSITION_SECONDS = 1.5
 PROMPT_SECONDS = 0.6  # the chest prompt disappears as soon as the chest opens
 # Map units (about metres). Of 63 chests marked at the open prompt, 50 were within 7.5 and the farthest few,
@@ -164,6 +169,7 @@ followed = {"id": None}
 recent_puzzle = {"point": None, "time": 0}
 question = {"point": None, "title": "", "until": 0}
 asked_recently = {}
+release_state = {"current": version.VERSION, "latest": version.VERSION, "available": False, "assetUrl": "", "pageUrl": f"https://github.com/{version.GITHUB_REPO}/releases", "notes": "", "frozen": paths.FROZEN, "installing": False}
 
 
 def load_progress():
@@ -185,6 +191,8 @@ def load_progress():
     saved = progress["settings"]
     if (saved["keyDone"], saved["keySkip"], saved["keyBack"]) == OLD_DEFAULT_KEYS:
         saved.update(keyDone=DEFAULT_SETTINGS["keyDone"], keySkip=DEFAULT_SETTINGS["keySkip"], keyBack=DEFAULT_SETTINGS["keyBack"])
+    if saved.get("keyMenu") == 0xC0:  # 60%/65% keyboards have no separate key left of 1
+        saved["keyMenu"] = DEFAULT_SETTINGS["keyMenu"]
     return progress
 
 
@@ -206,8 +214,10 @@ def backup_progress(reason=None):
 
 
 def keep_backups():
-    """Copies the marks off this disk a minute at most after they change, to GitHub every ten minutes at most,
-    and the program once per start."""
+    """Optional external-drive and GitHub backup for developer setups; portable EXE and normal runs keep
+    automatic daily backups in data/backups/."""
+    if paths.FROZEN or os.environ.get("VELSHIN_GIT_BACKUP") != "1":
+        return
     backup.mirror_program(ROOT)
     mirrored = pushed = None
     next_push = 0
@@ -501,16 +511,49 @@ def overlay_view(known_pins=None):
     return {**overlay_answer(known_pins), "video": video["window"] if video_open() else None}
 
 
+def menu_payload(settings):
+    """Extra fields sent only while the in-game settings menu is open."""
+    if not panel["menu"]:
+        return {"menu": False, "settings": None, "keyNames": None, "pick": None, "faces": None}
+    return {"menu": True, "settings": dict(settings), "keyNames": key_names(), "pick": pick_view(), "faces": faces["list"]}
+
+
 def overlay_answer(known_pins):
     position = current_position()
-    settings = store["settings"]
-    if settings["overlayOn"] and settings["overlayBig"] and position.get("status") == "menu" and position.get("bigmap"):
-        return {"show": False, "server": os.getpid(), "bigmap": bigmap_view(position, settings, known_pins)}
-    if not settings["overlayOn"] and not panel["menu"] or position.get("status") != "tracking":
+    if not position.get("focused"):  # Alt-Tabbed to another app/monitor: hide all TOPMOST in-game UI at once
         return {"show": False, "server": os.getpid()}
-    here = (position["x"], position["y"])
+    settings = store["settings"]
+    status = position.get("status")
     with lock:
         running = store["route"]
+    route_active = bool(running and running["index"] < len(running["stops"]))
+    if settings["overlayOn"] and settings["overlayBig"] and status == "menu" and position.get("bigmap"):
+        return {"show": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
+                "language": settings["language"], "client": position.get("client"), "scale": position.get("scale", 1.0),
+                **menu_payload(settings), "bigmap": bigmap_view(position, settings, known_pins)}
+    if status == "searching" and position.get("client") and (settings["overlayOn"] or panel["menu"]):
+        searching_bubble = None
+        if settings["overlayBubble"]:
+            if current_notice():
+                keys = [[key_name(settings["keyBack"]), tr("Geri al")]] if notice["name"] else []
+                searching_bubble = {"title": say("{0} not aldı!", face_name()) if notice["name"] else tr("Tamamdır!"),
+                                    "text": notice["name"] or notice["text"], "keys": keys}
+            elif settings["overlayOn"]:
+                searching_bubble = {"title": tr("Konum aranıyor…"),
+                                    "text": tr("Harita eşleştiriliyor"),
+                                    "keys": [[key_name(settings["keyMenu"]), tr("Ayarlar")]]}
+        return {"show": False, "inPlay": True, "searching": True, "server": os.getpid(), "share": overlay_shared,
+                "alpha": settings["overlayAlpha"], "route": route_active, "gear": [settings["gearX"], settings["gearY"]],
+                "bubbleX": settings["bubbleX"], "bubbleY": settings["bubbleY"], "face": settings["bubbleFace"],
+                "language": settings["language"], "client": position["client"], "region": position["region"],
+                "scale": position["scale"], "bubble": searching_bubble, **menu_payload(settings)}
+    if panel["menu"] and status == "menu" and position.get("client"):
+        return {"show": False, "inPlay": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
+                "language": settings["language"], "client": position["client"], "scale": position["scale"],
+                **menu_payload(settings)}
+    if (not settings["overlayOn"] and not panel["menu"]) or status != "tracking":
+        return {"show": False, "server": os.getpid()}
+    here = (position["x"], position["y"])
     target = None
     if running and running["mapId"] == where["map"] and running["index"] < len(running["stops"]):
         stop = running["stops"][running["index"]]
@@ -529,13 +572,13 @@ def overlay_answer(known_pins):
     pins = [{"x": p[2], "y": p[3], "label": p[1], "under": on_surface and underground(p[0], where["map"])} for p in points_near(here, extras=True)]
     if not settings["overlayOn"]:
         pins, target = [], None
-    return {"show": True, "server": os.getpid(), "share": overlay_shared, "badge": settings["overlayBadge"], "alpha": settings["overlayAlpha"],
-            "menu": panel["menu"], "route": bool(running and running["index"] < len(running["stops"])), "gear": [settings["gearX"], settings["gearY"]], "card": card_view(card), "trail": trail,
-            "settings": dict(settings) if panel["menu"] else None, "keyNames": key_names() if panel["menu"] else None, "pick": pick_view() if panel["menu"] else None, "bubbleX": settings["bubbleX"], "bubbleY": settings["bubbleY"],
-            "faces": faces["list"] if panel["menu"] else None, "face": settings["bubbleFace"], "language": settings["language"],
-            "client": position["client"],
-            "bubble": bubble_view(here, settings), "captured": position.get("captured", 0), "x": here[0], "y": here[1], "pins": pins, "target": target,
-            "region": position["region"], "scale": position["scale"], "zoom": position.get("zoom", 1)}
+    return {"show": True, "inPlay": True, "server": os.getpid(), "share": overlay_shared, "badge": settings["overlayBadge"],
+            "alpha": settings["overlayAlpha"], "route": route_active, "gear": [settings["gearX"], settings["gearY"]],
+            "card": card_view(card), "trail": trail, "bubbleX": settings["bubbleX"], "bubbleY": settings["bubbleY"],
+            "face": settings["bubbleFace"], "language": settings["language"], "client": position["client"],
+            "bubble": bubble_view(here, settings), "captured": position.get("captured", 0), "x": here[0], "y": here[1],
+            "pins": pins, "target": target, "region": position["region"], "scale": position["scale"],
+            "zoom": position.get("zoom", 1), **menu_payload(settings)}
 
 
 def layout_char(code):
@@ -654,25 +697,41 @@ def start_route(map_id, ids):
 
 
 def open_groups():
-    """Open pins of the kinds shown on the minimap: {region id: {sub-area index: [ids]}}."""
+    """Open pins of the kinds shown on the minimap on the current map: {region id: {sub-area index: [ids]}}."""
     with lock:
         collected = set(store["collected"])
         settings = dict(store["settings"])
+    map_id = where["map"]
     groups = {}
-    for p in load_teyvat_points():
-        if p[0] not in collected and p[4] in AREA_NAMES and settings[OVERLAY_KIND_SETTINGS[teyvat_labels[str(p[1])]["kind"]]]:
-            groups.setdefault(p[4], {}).setdefault(p[5], []).append(p[0])
+    for p in load_points(map_id):
+        if p[0] not in collected and settings[OVERLAY_KIND_SETTINGS[teyvat_labels[str(p[1])]["kind"]]]:
+            area = p[4] if (map_id == TEYVAT_MAP_ID and p[4] in AREA_NAMES) else (0 if map_id != TEYVAT_MAP_ID else None)
+            if area is not None:
+                groups.setdefault(area, {}).setdefault(p[5], []).append(p[0])
     return groups
 
 
+def map_title(map_id):
+    try:
+        meta = json.loads((ROOT / "data" / "meta.json").read_text(encoding="utf8"))
+        return next((m["name"] for m in meta["maps"] if m["id"] == map_id), str(map_id))
+    except (OSError, ValueError):
+        return str(map_id)
+
+
 def sub_name(index):
-    return teyvat_anchors[index]["name"] if 0 <= index < len(teyvat_anchors) else tr("Diğer")
+    if where["map"] == TEYVAT_MAP_ID and 0 <= index < len(teyvat_anchors):
+        return teyvat_anchors[index]["name"]
+    return tr("Diğer")
 
 
 def pick_here():
     """The menu opens on the region and sub-area the player stands in."""
     here = fresh_position()
-    if not here or where["map"] != TEYVAT_MAP_ID:
+    if not here:
+        return
+    if where["map"] != TEYVAT_MAP_ID:
+        route_pick.update(area=0, sub=None)
         return
     nearest = min(load_teyvat_points(), key=lambda p: dist((p[2], p[3]), here))
     route_pick.update(area=nearest[4], sub=nearest[5])
@@ -680,6 +739,10 @@ def pick_here():
 
 def pick_view():
     groups = open_groups()
+    if where["map"] != TEYVAT_MAP_ID:
+        subs = groups.get(0) or {}
+        count = sum(len(ids) for ids in subs.values())
+        return {"area": map_title(where["map"]), "sub": tr("Tümü"), "count": count}
     areas = [area for area in AREA_NAMES if area in groups]
     if not areas:
         return {"area": tr("Açık nokta yok"), "sub": "–", "count": 0}
@@ -691,6 +754,8 @@ def pick_view():
 
 
 def step_pick(field, step):
+    if where["map"] != TEYVAT_MAP_ID:
+        return
     groups = open_groups()
     areas = [area for area in AREA_NAMES if area in groups]
     if not areas:
@@ -706,6 +771,16 @@ def step_pick(field, step):
 
 def start_picked_route():
     groups = open_groups()
+    map_id = where["map"]
+    if map_id != TEYVAT_MAP_ID:
+        subs = groups.get(0) or {}
+        ids = [i for group in subs.values() for i in group]
+        if not ids:
+            return show_notice(tr("Burada açık nokta kalmadı"))
+        show_notice(say("Rota hazırlanıyor: {0} nokta", len(ids)))
+        start_route(map_id, ids)
+        show_notice(say("{0}: {1} nokta", map_title(map_id), len(ids)))
+        return
     area = route_pick["area"]
     if area not in groups:
         return show_notice(tr("Burada açık nokta kalmadı"))
@@ -832,7 +907,9 @@ def collect_automatically(point):
 
 
 def record_press(here):
-    """Temporary: keeps what the screen shows at an interact press, to tell chests from pickups."""
+    """Debug only (--debug): keeps what the screen shows at an interact press, to tell chests from pickups."""
+    if not paths.DEBUG:
+        return
     global last_record
     point = nearest_open(here, ("chest", "puzzle"), PRESS_RECORD_RADIUS)
     client = current_position().get("client")
@@ -901,7 +978,9 @@ def asked_point():
 
 
 def log_press(here, decision):
-    """Temporary: explains each interact press while chest detection is being tuned."""
+    """Debug only (--debug): explains each interact press while chest detection is being tuned."""
+    if not paths.DEBUG:
+        return
     position = current_position()
     line = f"{time.strftime('%H:%M:%S')} {position.get('status')} {here} {decision}\n"
     with open(ROOT / "data" / "presses.log", "a", encoding="utf8") as log:
@@ -913,6 +992,55 @@ def near_chest():
     if not here or not tracker.game_has_focus():
         return False
     return nearest_open(here, ("chest",), PROMPT_ASK_RADIUS) is not None or puzzle_to_confirm(here) is not None
+
+
+def near_oculus():
+    """Returns the label id of an open oculus near the player, or None."""
+    if store["settings"].get("autoOculus", "auto") == "off":
+        return None
+    here = live_position()
+    if not here or not tracker.game_has_focus():
+        return None
+    point = nearest_open(here, ("oculus",), OCULUS_AUTO_RADIUS)
+    return point[1] if point else None
+
+
+def open_oculi():
+    """Open oculus pins within Genshin's minimap star radar range (~55m), for star-disappearance pickup detection."""
+    if store["settings"].get("autoOculus", "auto") == "off":
+        return []
+    here = live_position()
+    if not here:
+        return []
+    with lock:
+        collected = set(store["collected"])
+    return [(p[0], p[1], p[2], p[3]) for p in here_points()
+            if p[0] not in collected and teyvat_labels[str(p[1])]["kind"] == "oculus"
+            and abs(p[2] - here[0]) <= 55 and abs(p[3] - here[1]) <= 55]
+
+
+def on_oculus_seen(label_id, point_id=None):
+    """Called when either the left-side pickup toast shows this oculus icon OR its minimap white star vanishes."""
+    mode = store["settings"].get("autoOculus", "auto")
+    if mode == "off" or time.time() - last_auto < AUTO_COOLDOWN:
+        return
+    here = recent_position()
+    if not here:
+        return
+    with lock:
+        collected = set(store["collected"])
+    if point_id is not None:
+        point = next((p for p in here_points() if p[0] == point_id and p[0] not in collected), None)
+    else:
+        candidates = [p for p in here_points() if p[1] == label_id and p[0] not in collected
+                      and dist((p[2], p[3]), here) <= OCULUS_AUTO_RADIUS]
+        point = min(candidates, key=lambda p: dist((p[2], p[3]), here), default=None)
+    if not point:
+        return
+    if mode == "ask":
+        ask_about(point, "Bu oculusu aldın mı?")
+    else:
+        collect_automatically(point)
 
 
 def on_interact():
@@ -983,18 +1111,32 @@ def mini_position():
     return MINI_MARGIN, main_screen["height"] - hotkeys.MINI_HEIGHT - 2 * MINI_MARGIN
 
 
+def check_release_now():
+    """Checks GitHub Releases (packaged EXE) or git remote (source clone) and refreshes release_state."""
+    if paths.FROZEN:
+        info = updater.check_release()
+        release_state.update(info)
+        if info.get("available"):
+            show_notice(say("Yeni sürüm hazır: v{0}", info["latest"]), tr("Tepsiden veya Ayarlar'dan güncelle"))
+        return dict(release_state)
+    if updater.update(ROOT):
+        show_notice(tr("Yeni sürüm indirildi"), tr("Yeniden başlatınca geçerli olur"))
+    return dict(release_state)
+
+
 def keep_updated():
-    """A copy cloned from GitHub takes new versions by itself; code_changed then asks for a restart."""
+    """Checks for updates 20s after startup and every 6 hours."""
     time.sleep(UPDATE_FIRST_SECONDS)
     while True:
-        if updater.update(ROOT):
-            show_notice(tr("Yeni sürüm indirildi"), tr("Yeniden başlatınca geçerli olur"))
+        check_release_now()
         time.sleep(UPDATE_EVERY_SECONDS)
 
 
 def code_changed():
     """True when the files on disk are newer than this running copy."""
-    return any(path.stat().st_mtime > STARTED for path in ROOT.glob("*.py"))
+    if paths.FROZEN:
+        return False
+    return any(path.stat().st_mtime > STARTED for path in ASSETS.glob("*.py"))
 
 
 def closest_pin(here):
@@ -1195,7 +1337,7 @@ def load_site_links():
         return
     if appsample.links_stale():
         try:
-            subprocess.run([sys.executable, str(ROOT / "appsample.py")], timeout=900,
+            subprocess.run(paths.spawn_command("appsample"), timeout=900,
                            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -1351,7 +1493,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, route_view())
         if self.path == "/api/position":
             return self.send_json(200, {**current_position(), "overlay": store["settings"]["overlayOn"], "share": overlay_shared,
-                                        "admin": hotkeys.is_admin(), "started": STARTED, "stale": code_changed(), "notice": current_notice()})
+                                        "admin": hotkeys.is_admin(), "started": STARTED, "stale": code_changed(), "notice": current_notice(),
+                                        "version": version.VERSION, "release": dict(release_state)})
+        if self.path == "/api/update":
+            return self.send_json(200, dict(release_state))
         if self.path == "/api/settings":
             with lock:
                 return self.send_json(200, store["settings"])
@@ -1367,6 +1512,15 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, fetch_point(int(point[1]), int(point[2])))
             except OSError as error:
                 return self.send_json(502, {"error": str(error)})
+        if self.path == "/app.ico":
+            ico = ASSETS / "app.ico"
+            if ico.exists():
+                payload = ico.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "image/x-icon")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                return self.wfile.write(payload)
         if DATA_FILE.match(self.path):
             payload = (ROOT / self.path.lstrip("/")).read_bytes()
             self.send_response(200)
@@ -1397,6 +1551,28 @@ class Handler(SimpleHTTPRequestHandler):
         if self.path == "/api/overlay/toggle":
             on_hotkey("overlay")
             return self.send_json(200, {"overlay": store["settings"]["overlayOn"]})
+        if self.path == "/api/update/check":
+            return self.send_json(200, check_release_now())
+        if self.path == "/api/update/install":
+            if not paths.FROZEN:
+                return self.send_json(400, {"error": tr("Otomatik kurulum sadece EXE sürümünde çalışır.")})
+            if release_state.get("installing"):
+                return self.send_json(200, {"ok": True, "installing": True})
+            url = release_state.get("assetUrl")
+            if not url:
+                info = check_release_now()
+                url = info.get("assetUrl")
+            if not url:
+                return self.send_json(404, {"error": tr("İndirilebilir güncelleme paketi bulunamadı.")})
+            release_state["installing"] = True
+            try:
+                updater.install_release(url, ROOT)
+            except (OSError, RuntimeError, ValueError) as error:
+                release_state["installing"] = False
+                return self.send_json(502, {"error": str(error)})
+            self.send_json(200, {"ok": True, "installing": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return None
         if self.path in ("/api/shutdown", "/api/restart"):
             global restarting
             restarting = self.path == "/api/restart"
@@ -1501,15 +1677,27 @@ def open_server(handler):
 
 def restart():
     """Runs with the same rights, so no Windows prompt appears; the window stays and reloads."""
-    arguments = [a for a in sys.argv if a != "--restarted"]
-    subprocess.Popen([sys.executable, "-X", "utf8", *arguments, "--restarted"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+    extra = [a for a in sys.argv[1:] if a not in ("--restarted", "--server")]
+    subprocess.Popen([*paths.spawn_command("server"), *extra, "--restarted"], cwd=ROOT, creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+def ensure_initial_data():
+    """First-run bootstrap for clean installs / portable EXE: downloads map pins and mosaics automatically."""
+    (ROOT / "data").mkdir(parents=True, exist_ok=True)
+    if not (ROOT / "data" / "meta.json").exists():
+        import sync_map
+        print("İlk açılış: harita verisi indiriliyor...")
+        sync_map.main()
+    if tracker and (not (ROOT / "data" / "mosaic_2.png").exists() or not (ROOT / "data" / "mosaic_fine_2.png").exists()):
+        import build_mosaic
+        print("İlk açılış: harita mozaiği hazırlanıyor...")
+        build_mosaic.main(include_layers=False)
 
 
 def main():
     global position_tracker
-    if not (ROOT / "data" / "meta.json").exists():
-        sys.exit("Önce harita verisini indir: python sync_map.py")
-    handler = partial(Handler, directory=str(ROOT / "web"))
+    ensure_initial_data()
+    handler = partial(Handler, directory=str(ASSETS / "web"))
     try:
         server = open_server(handler)
     except OSError:
@@ -1523,9 +1711,10 @@ def main():
     threading.Thread(target=keep_backups, daemon=True).start()
     threading.Thread(target=keep_updated, daemon=True).start()
     if tracker:
-        position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png", overlay_pins, near_chest, video_open)
+        position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png",
+                                           overlay_pins, near_chest, video_open, near_oculus, on_oculus_seen, open_oculi)
         position_tracker.start()
-        subprocess.Popen([sys.executable, str(ROOT / "overlay.py"), f"{url}api/overlay"])
+        subprocess.Popen(paths.spawn_command("overlay", f"{url}api/overlay"))
         hotkeys.watch_keys(key_bindings, tracker.game_has_focus, on_hotkey)
         threading.Thread(target=watch_position, daemon=True).start()
     if "--no-browser" not in sys.argv:
@@ -1538,6 +1727,7 @@ def main():
 
 if __name__ == "__main__":
     if "--log" in sys.argv:
+        (ROOT / "data").mkdir(parents=True, exist_ok=True)
         sys.stdout = sys.stderr = open(ROOT / "data" / "server.log", "w", encoding="utf8", buffering=1)
     else:
         sys.stdout.reconfigure(encoding="utf8")

@@ -6,7 +6,9 @@ stays Turkish, so a forgotten line shows up instead of breaking anything.
 import json
 from pathlib import Path
 
-LANG_DIR = Path(__file__).parent / "lang"
+import paths
+
+LANG_DIR = paths.ASSET_DIR / "lang"
 LANGUAGES = ("tr", "en")
 tables = {}
 language = lambda: "tr"  # the server and the overlay each point this at their own setting

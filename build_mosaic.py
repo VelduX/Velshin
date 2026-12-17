@@ -11,6 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import paths
 import tracker
 
 TILE_BASE = "https://act-webstatic.hoyoverse.com/map_manage/map"
@@ -20,7 +21,7 @@ LEVELS = (  # tile level, map units per pixel, file
     ("N2", tracker.COARSE_SCALE, "mosaic_2.png"),
     ("N1", tracker.FINE_SCALE, "mosaic_fine_2.png"),
 )
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = paths.DATA_DIR
 LAYER_DIR = DATA_DIR / "layers"
 LAYER_LEVEL = "N1"  # 2 map units per pixel, tracker.LAYER_SCALE
 # Maps whose official art looks nothing like the minimap take AppSample's tiles, cut from the game's own map:
@@ -162,7 +163,7 @@ def build_layers():
         print(f"Yeraltı katmanları: {len(done)}/{len(todo)} indirildi, toplam {len(keep)}")
 
 
-def main():
+def main(include_layers=True):
     """Builds what is missing, and the mosaics again when the official map changed: on 2026-11-10 HoYoLAB grew
     Teyvat northward and every pin moved 7492 units down, so a mosaic of the old map put the player that far off."""
     meta = json.loads((DATA_DIR / "meta.json").read_text(encoding="utf8"))
@@ -174,7 +175,8 @@ def main():
         if built != stamp or not (DATA_DIR / name).exists():
             build(teyvat, level, scale, name)
     stamp_file.write_text(json.dumps(stamp), encoding="utf8")
-    build_layers()
+    if include_layers:
+        build_layers()
 
 
 if __name__ == "__main__":

@@ -26,16 +26,16 @@ import bubble
 import hotkeys
 import i18n
 import panels
+import paths
 from i18n import say, tr
 from tracker import BIGMAP_PANELS  # the game's own panels over the opened map, where no icon goes
 
-POLL_SECONDS = 0.03
+POLL_SECONDS = 0.02
 RENDER_MS = 16
 MAX_FAILURES = 100
 JUMP_UNITS = 40  # a bigger gap is a teleport, so the icons snap instead of gliding
-# by minimap zoom and the smoothing setting (0 quick, 1 balanced, 2 smooth):
-# city zoom enlarges every error threefold, while quicker gains trail the minimap less
-GAINS = {1: (0.45, 0.12), 3: (0.6, 0.2)}  # position, velocity; cities zoom in, so they follow tighter
+# by minimap zoom: city zoom enlarges every error threefold, while quicker gains trail the minimap less
+GAINS = {1: (0.55, 0.16), 3: (0.70, 0.22)}  # position, velocity; cities zoom in, so they follow tighter
 KEY_ROWS = (  # title, setting: the in-game key page
     ("Etkileşim (oyundaki F)", "keyInteract"), ("İşaretle, Aldım", "keyDone"), ("Atla", "keySkip"), ("Geri al", "keyBack"),
     ("Katmanı aç, kapat", "keyOverlay"), ("Nokta kartı", "keyCard"), ("Oyun içi ayarlar", "keyMenu"), ("Noktayı takip et", "keyFollow"),
@@ -50,30 +50,32 @@ KIND_TITLES = {  # as on the page
 TRACKED_SETTINGS = {"chest": "overlayChest", "oculus": "overlayOculus", "puzzle": "overlayPuzzle"}
 TRACKED_ICONS = {"chest": 46, "oculus": 5, "puzzle": 18}  # a label whose icon stands for the whole kind
 PANEL_RIGHT = 0.935  # share of the window width: left of the game's map buttons
-PANEL_LEFT, PANEL_TOP, PANEL_HEIGHT = 0.04, 0.13, 0.74  # the filter list: right of the game's zoom bar
-FILTER_BUTTON = (0.025, 0.69)  # middle of the filter button: under the game's zoom bar, in line with it
+PANEL_LEFT, PANEL_TOP, PANEL_HEIGHT = 0.21, 0.095, 0.76  # clean top-left-center zone, away from Genshin's zoom bar & underground stack
+FILTER_BUTTON = (0.21, 0.036)  # top-left of the filter pill, right of the region name and clear of every Genshin map button
 CARD_GAP_1080P = 22
 HIT_SLACK_1080P = 4
 MENU_FILL, MENU_LINE, MENU_TEXT, MENU_GOLD, MENU_SOFT = "#141925", "#2c3444", "#f4f1e9", "#e8c67c", "#c4cbd8"
-PHOTO_DIR = Path(__file__).parent / "data" / "photos"
+PHOTO_DIR = paths.DATA_DIR / "photos"
 PHOTO_MAX = 720  # pixels; twice the card width at 1080p, enough for a 4K screen
 PHOTO_LIMIT = 200  # photos kept on disk, about 15 MB; the least recently shown go first
 CARD_SPOT_1080P = (20, 340)
 MAX_SPEED = 90  # map units per second
-MAX_PREDICTION = 0.2  # seconds; stops the icons drifting when tracking pauses
+MAX_PREDICTION = 0.12  # seconds; stops the icons overshooting when the player stops or turns
 STILL_UNITS = 1.6  # measurement noise; smaller changes while stopped are ignored
 MIN_REDRAW_PIXELS = 0.25
-BADGE_DIR = Path(__file__).parent / "data" / "badges"
-LABEL_FILE = Path(__file__).parent / "data" / "map_2.json"
-EXTRA_LABEL_FILE = Path(__file__).parent / "data" / "extra_2.json"
+BADGE_DIR = paths.DATA_DIR / "badges"
+LABEL_FILE = paths.DATA_DIR / "map_2.json"
+EXTRA_LABEL_FILE = paths.DATA_DIR / "extra_2.json"
 KEY_COLOR = "#ff00fe"  # drawn pixels of this color are see-through
 GWL_EXSTYLE = -20
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x00080000, 0x00000020
 VK_MENU = 0x12
 WS_EX_TOOLWINDOW, WS_EX_NOACTIVATE = 0x00000080, 0x08000000
 WS_EX_TOPMOST, WS_POPUP = 0x00000008, 0x80000000
-WM_SETCURSOR, WM_MOUSEACTIVATE, WM_LBUTTONDOWN, WM_RBUTTONDOWN, MA_NOACTIVATE, IDC_HAND = 0x20, 0x21, 0x201, 0x204, 3, 32649
-WM_MOUSEWHEEL, IDC_ARROW = 0x20A, 32512
+WM_SETCURSOR, WM_MOUSEACTIVATE, WM_LBUTTONDOWN, WM_RBUTTONDOWN = 0x20, 0x21, 0x201, 0x204
+MA_ACTIVATE, MA_NOACTIVATE, IDC_HAND = 1, 3, 32649
+WM_KEYDOWN, WM_MOUSEWHEEL, IDC_ARROW = 0x0100, 0x20A, 32512
+VK_M = 0x4D
 HOVER_LIGHT = 14  # added to the color of what the cursor is on
 ULW_ALPHA, SW_HIDE, SW_SHOWNOACTIVATE = 0x2, 0, 4
 WDA_NONE, WDA_EXCLUDEFROMCAPTURE = 0x00, 0x11
@@ -189,6 +191,16 @@ def meets(a, b):
     return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
+def is_cursor_warped(x, y, last_xy, client):
+    """Detects Genshin snapping the cursor to the exact screen center when Alt is released or camera re-locks."""
+    if not client or not last_xy:
+        return False
+    cx, cy = client[0] + client[2] / 2.0, client[1] + client[3] / 2.0
+    near_center = abs(x - cx) <= 18 and abs(y - cy) <= 18
+    big_jump = math.hypot(x - last_xy[0], y - last_xy[1]) > 80
+    return near_center and big_jump
+
+
 def card_spot(size, box, client, region, scale):
     """Puts the card against the box on the first side that hides nothing that matters."""
     left, top, width, height = client
@@ -254,7 +266,9 @@ class Smoother:
             self.velocity = (0.0, 0.0)
             self.time = when
             return
-        position_gain, velocity_gain = GAINS.get(zoom, GAINS[1])
+        t = min(max((zoom - 1.0) / 2.0, 0.0), 1.0)
+        position_gain = GAINS[1][0] + (GAINS[3][0] - GAINS[1][0]) * t
+        velocity_gain = GAINS[1][1] + (GAINS[3][1] - GAINS[1][1]) * t
         self.position = (predicted[0] + position_gain * error[0], predicted[1] + position_gain * error[1])
         vx = self.velocity[0] + velocity_gain * error[0] / elapsed
         vy = self.velocity[1] + velocity_gain * error[1] / elapsed
@@ -444,16 +458,25 @@ class Gear:
         canvas.create_text(size / 2, size / 2, text="⚙", fill=MENU_GOLD, font=("Segoe UI Symbol", -int(size * 0.62)))
 
     def press(self, event):
-        self.grab = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y(), False)
+        self.grab = (event.x_root, event.y_root, self.window.winfo_x(), self.window.winfo_y(), False, event.x_root, event.y_root)
 
     def drag(self, event):
         if not self.grab:
             return
-        start_x, start_y, left, top, moved = self.grab
+        if not (ctypes.windll.user32.GetAsyncKeyState(VK_MENU) & 0x8000):
+            return self.release(event)  # Alt released before mouse up: finish at last valid spot before game warps cursor
+        start_x, start_y, left, top, moved, last_x, last_y = self.grab
+        if is_cursor_warped(event.x_root, event.y_root, (last_x, last_y), self.client):
+            return
         dx, dy = event.x_root - start_x, event.y_root - start_y
         if moved or math.hypot(dx, dy) > GEAR_CLICK_SLOP:
-            self.grab = (start_x, start_y, left, top, True)
-            self.window.geometry(f"+{left + dx}+{top + dy}")
+            nx, ny = left + dx, top + dy
+            if self.client:
+                size = self.window.winfo_width()
+                nx = min(max(nx, self.client[0]), self.client[0] + self.client[2] - size)
+                ny = min(max(ny, self.client[1]), self.client[1] + self.client[3] - size)
+            self.grab = (start_x, start_y, left, top, True, event.x_root, event.y_root)
+            self.window.geometry(f"+{int(nx)}+{int(ny)}")
 
     def release(self, event):
         grab, self.grab = self.grab, None
@@ -503,7 +526,7 @@ class LayeredWindow:
             return owner.handle_message(window, message, wparam, lparam)
         return ctypes.windll.user32.DefWindowProcW(window, message, wparam, lparam)
 
-    def __init__(self):
+    def __init__(self, click_through=False, focusable=False):
         user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
         user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.DefWindowProcW.restype = ctypes.c_ssize_t
@@ -522,8 +545,10 @@ class LayeredWindow:
         ctypes.windll.gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.c_void_p, wintypes.UINT, ctypes.c_void_p, wintypes.HANDLE, wintypes.DWORD]
         ctypes.windll.gdi32.SelectObject.argtypes = [wintypes.HDC, ctypes.c_void_p]
         ctypes.windll.gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
+        self.focusable = focusable
         self.on_click = None  # (x, y, "left" or "right") in window pixels
         self.on_wheel = None  # (steps): positive away from the player
+        self.on_key = None  # (vk_code) when focusable=True
         self.wants_hand = lambda: True  # whether the cursor is on something clickable
         user32.LoadCursorW.restype = wintypes.HANDLE
         user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
@@ -535,8 +560,12 @@ class LayeredWindow:
         if LayeredWindow.procedure is None:
             LayeredWindow.procedure = WNDPROC(LayeredWindow.dispatch)
             user32.RegisterClassW(ctypes.byref(WNDCLASS(0, LayeredWindow.procedure, 0, 0, instance, None, None, None, None, "VelShinLayer")))
-        # not WS_EX_TRANSPARENT: clicks pass through every see-through pixel and stop only on the icons
-        style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST
+        # not WS_EX_TRANSPARENT by default: clicks pass through every see-through pixel and stop only on the icons
+        style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+        if not focusable:
+            style |= WS_EX_NOACTIVATE
+        if click_through:
+            style |= WS_EX_TRANSPARENT
         self.handle = user32.CreateWindowExW(style, "VelShinLayer", "VelShin", WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
         LayeredWindow.windows[self.handle] = self
         user32.SetWindowDisplayAffinity(self.handle, WDA_EXCLUDEFROMCAPTURE)
@@ -548,12 +577,15 @@ class LayeredWindow:
 
     def handle_message(self, window, message, wparam, lparam):
         if message == WM_MOUSEACTIVATE:
-            return MA_NOACTIVATE  # the game keeps the focus
+            return MA_ACTIVATE if self.focusable else MA_NOACTIVATE
         if message == WM_SETCURSOR:
             ctypes.windll.user32.SetCursor(self.hand if self.wants_hand() else self.arrow)
             return 1
+        if message == WM_KEYDOWN and self.on_key:
+            self.on_key(int(wparam))
+            return 0
         if message == WM_MOUSEWHEEL and self.on_wheel:
-            self.on_wheel(ctypes.c_short((wparam >> 16) & 0xFFFF).value / 120)
+            self.on_wheel(ctypes.c_short((wparam >> 16) & 0xFFFF).value / 120.0)
             return 0
         if message in (WM_LBUTTONDOWN, WM_RBUTTONDOWN) and self.on_click:
             x, y = ctypes.c_short(lparam & 0xFFFF).value, ctypes.c_short((lparam >> 16) & 0xFFFF).value
@@ -598,46 +630,54 @@ class LayeredWindow:
 
 
 class WheelGuard:
-    """Keeps the wheel over an open panel away from the game; the hook itself runs in wheelguard.py, a process of its
-    own, since Windows drops a hook that answers late and the drawing here holds Python for long stretches."""
+    """Keeps mouse wheel AND clicks over open overlay filter panels away from the game; the hook itself runs in
+    wheelguard.py, a process of its own, since Windows drops a hook that answers late."""
 
     def __init__(self):
-        self.area = None  # screen rectangle where the wheel is kept
-        self.steps = 0.0  # wheel notches caught, away from the player positive; the drawing loop takes them
+        self.areas = None  # tuple of (left, top, right, bottom) screen rectangles
+        self.events = []  # ("W", steps) or ("L"/"R", sx, sy) caught while over watched rects
         self.process = None
 
     def start(self):
         import subprocess
-        self.process = subprocess.Popen([sys.executable, str(Path(__file__).with_name("wheelguard.py"))], stdin=subprocess.PIPE,
+        self.process = subprocess.Popen(paths.spawn_command("wheelguard"), stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True, bufsize=1, creationflags=subprocess.CREATE_NO_WINDOW)
         threading.Thread(target=self.listen, args=(self.process,), daemon=True).start()
 
     def listen(self, process):
         for line in process.stdout:
+            parts = line.split()
+            if not parts:
+                continue
             try:
-                self.steps += float(line)
+                if parts[0] == "W" and len(parts) == 2:
+                    self.events.append(("W", float(parts[1])))
+                elif parts[0] in ("L", "R") and len(parts) == 3:
+                    self.events.append((parts[0], int(parts[1]), int(parts[2])))
             except ValueError:
                 pass
 
-    def watch(self, area):
-        """area: (left, top, right, bottom) on screen while a panel is open, None to let the wheel go again."""
-        if area == self.area:
+    def watch(self, areas):
+        """areas: list of (left, top, right, bottom) on screen, or None/empty to stop intercepting."""
+        key = tuple(tuple(int(v) for v in rect) for rect in areas) if areas else None
+        if key == self.areas:
             return
-        self.area = area
-        if not area:
-            self.steps = 0.0
-        if area and (not self.process or self.process.poll() is not None):
+        self.areas = key
+        if not key:
+            self.events.clear()
+        if key and (not self.process or self.process.poll() is not None):
             self.start()
         if self.process and self.process.poll() is None:
             try:
-                self.process.stdin.write(" ".join(str(int(v)) for v in area) + "\n" if area else "-\n")
+                payload = ";".join(" ".join(str(v) for v in rect) for rect in key) + "\n" if key else "-\n"
+                self.process.stdin.write(payload)
                 self.process.stdin.flush()
             except OSError:
                 self.process = None
 
-    def take(self):
-        steps, self.steps = self.steps, 0.0
-        return steps
+    def take_events(self):
+        out, self.events = self.events, []
+        return out
 
 
 def raise_window(handle):
@@ -645,15 +685,51 @@ def raise_window(handle):
     ctypes.windll.user32.SetWindowPos(handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)
 
 
+def focus_window(handle):
+    """Moves foreground focus cleanly between the open FilterPanel and Genshin so Raw Input wheel never zooms the map."""
+    if not handle:
+        return False
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user32.IsWindow.argtypes = [wintypes.HWND]
+    if not user32.IsWindow(handle):
+        return False
+    fg = user32.GetForegroundWindow()
+    if fg == handle:
+        return True
+    fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+    my_tid = kernel32.GetCurrentThreadId()
+    attached = bool(fg_tid and fg_tid != my_tid and user32.AttachThreadInput(fg_tid, my_tid, True))
+    try:
+        user32.SetForegroundWindow(handle)
+    finally:
+        if attached:
+            user32.AttachThreadInput(fg_tid, my_tid, False)
+    return user32.GetForegroundWindow() == handle
+
+
+def find_game_hwnd():
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user32.FindWindowW.restype = wintypes.HWND
+    for title in ("Genshin Impact", "原神"):
+        hwnd = user32.FindWindowW(None, title)
+        if hwnd:
+            return hwnd
+    return None
+
+
 class PanelWindow:
-    """Shows a picture from panels.py and turns clicks on it into its actions; the game keeps the focus.
+    """Shows a picture from panels.py and turns clicks on it into its actions; optionally focusable for Raw Input isolation."""
 
-    What the cursor is on is lit by brightening the finished picture, so moving the mouse never redraws it."""
-
-    def __init__(self, on_action):
+    def __init__(self, on_action, focusable=False):
         self.on_action = on_action  # (action, "left" or "right")
         self.on_wheel = None
-        self.layer = LayeredWindow()
+        self.layer = LayeredWindow(focusable=focusable)
         self.layer.on_click = self.click
         self.layer.on_wheel = lambda steps: self.on_wheel and self.on_wheel(steps)
         self.layer.wants_hand = lambda: self.hovered is not None
@@ -811,6 +887,7 @@ class BigLayer:
         self.velocity = (0.0, 0.0, 0.0)  # map units per second across and down, zoom (log) per second
         self.drawn = None  # (x, y, s, what else the frame depends on)
         self.moved_at = 0.0  # capture time of the last capture that moved
+        self.raised = 0.0
         self.shared = False
 
     def update(self, view):
@@ -936,6 +1013,9 @@ class BigLayer:
         enough = BIG_STILL_PIXELS if any(self.velocity) else BIG_REST_PIXELS
         if self.drawn and self.drawn[3] == rest and max(abs(x - self.drawn[0]), abs(y - self.drawn[1])) / s < enough \
                 and abs(s / self.drawn[2] - 1) < 0.0005:
+            if now - self.raised > RAISE_SECONDS:
+                self.layer.raise_()
+                self.raised = now
             return
         self.drawn = (x, y, s, rest)
         left, top, width, height = view["client"]
@@ -980,6 +1060,9 @@ class BigLayer:
             blit(frame, self.ring(int(DOT_1080P * 6 * scale) | 1, max(int(3 * scale), 2)),
                  width / 2 + (target["x"] - x) / s, height / 2 + (target["y"] - y) / s)
         self.layer.present(left, top, view["alpha"])
+        if now - self.raised > RAISE_SECONDS:
+            self.layer.raise_()
+            self.raised = now
 
     def spot(self, x, y):
         """Window pixels of a map spot, as last drawn."""
@@ -1002,10 +1085,13 @@ class FilterPanel:
     def __init__(self, badges, send):
         self.badges = badges
         self.send = send
-        self.tab = PanelWindow(self.act)
-        self.panel = PanelWindow(self.act)
-        self.panel.on_wheel = lambda steps: self.act(("scroll", -3 if steps > 0 else 3), "left")
+        self.tab = PanelWindow(self.act, focusable=True)
+        self.panel = PanelWindow(self.act, focusable=True)
+        self.panel.on_wheel = self.on_wheel
+        self.tab.layer.on_key = self.on_key
+        self.panel.layer.on_key = self.on_key
         self.guard = WheelGuard()
+        self.game_hwnd = None
         self.groups = {}  # kind: label ids of the page filters (enemies, materials and the rest)
         for label, info in badges.labels.items():
             if label in badges.extra and info["kind"] in KIND_TITLES:
@@ -1016,32 +1102,90 @@ class FilterPanel:
         self.open = False
         self.unfolded = set()
         self.scroll = 0
+        self.wheel_acc = 0.0
         self.filters = None
         self.drawn = None
         self.changed = 0
 
+    def on_wheel(self, steps):
+        if not self.open:
+            return
+        self.wheel_acc += steps * 3.0
+        delta = int(self.wheel_acc)
+        if delta:
+            self.wheel_acc -= delta
+            self.scroll = max(self.scroll - delta, 0)
+
+    def on_key(self, vk):
+        if vk in (VK_ESCAPE, VK_M):
+            self.open = False
+            self.restore_game_focus()
+
+    def restore_game_focus(self):
+        user32 = ctypes.windll.user32
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        fg = user32.GetForegroundWindow()
+        if fg in (self.tab.layer.handle, self.panel.layer.handle):
+            target = self.game_hwnd or find_game_hwnd()
+            if target:
+                focus_window(target)
+
     def areas(self, client, scale):
-        """Window pixels of the tab and the open panel, kept free of map icons."""
+        """Window pixels of the top filter pill and the open panel, kept free of map icons and Genshin clicks."""
         _, _, width, height = client
-        across, down = width * FILTER_BUTTON[0], height * FILTER_BUTTON[1]
-        half_width, half_height = panels.TAB_SIZE[0] * scale / 2, panels.TAB_SIZE[1] * scale / 2
-        tab = (across - half_width, down - half_height, across + half_width, down + half_height)
-        left = max(width * PANEL_LEFT, tab[2]) + 8 * scale
-        panel = (left, height * PANEL_TOP, left + panels.FILTER_WIDTH * scale, height * (PANEL_TOP + PANEL_HEIGHT))
+        tab_left, tab_top = width * FILTER_BUTTON[0], height * FILTER_BUTTON[1]
+        tab = (tab_left, tab_top, tab_left + panels.TAB_SIZE[0] * scale, tab_top + panels.TAB_SIZE[1] * scale)
+        panel_top = max(height * PANEL_TOP, tab[3] + 8 * scale)
+        panel = (tab_left, panel_top, tab_left + panels.FILTER_WIDTH * scale, min(panel_top + height * PANEL_HEIGHT, height * 0.92))
         return [tab, panel] if self.open else [tab]
 
     def show(self, filters, client, scale):
         if self.filters is None or time.time() - self.changed > 1.0:  # a change sent a moment ago is not back from the server yet
             self.filters = dict(filters)
+        self.game_hwnd = find_game_hwnd() or self.game_hwnd
         areas = self.areas(client, scale)
-        if self.open:
-            panel = areas[1]
-            self.guard.watch((client[0] + int(panel[0]), client[1] + int(panel[1]), client[0] + int(panel[2]), client[1] + int(panel[3])))
-            steps = self.guard.take()
-            if steps:
-                self.scroll = max(self.scroll - round(steps * 3), 0)
+        margin = int(round(panels.MARGIN * scale * panels.SUPERSAMPLE)) // panels.SUPERSAMPLE
+        screen_rects = [(client[0] + int(a[0]), client[1] + int(a[1]), client[0] + int(a[2]), client[1] + int(a[3])) for a in areas]
+        # Hover-focus isolation: while the filter dropdown is open and the cursor is over it, our panel takes
+        # foreground focus so Genshin stops receiving Raw Input mouse wheel (zero map zoom!) and gets focus back
+        # the instant the cursor leaves the panel or the panel closes.
+        pt = wintypes.POINT()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        panel_focused = False
+        if self.open and len(screen_rects) > 1:
+            t, p = screen_rects[0], screen_rects[1]
+            over_tab = t[0] <= pt.x < t[2] and t[1] <= pt.y < t[3]
+            over_bridge = t[0] <= pt.x < max(t[2], p[2]) and t[3] <= pt.y < p[1]
+            over_panel = p[0] <= pt.x < p[2] and p[1] <= pt.y < p[3]
+            if over_tab or over_bridge or over_panel:
+                if self.panel.layer.shown:
+                    panel_focused = focus_window(self.panel.layer.handle)
+            else:
+                self.restore_game_focus()
         else:
-            self.guard.watch(None)
+            self.restore_game_focus()
+        # Only run low-level wheelguard fallback if open panel failed to claim foreground focus
+        self.guard.watch(screen_rects if (self.open and not panel_focused) else None)
+        changed_open = False
+        for ev in self.guard.take_events():
+            if ev[0] == "W" and self.open:
+                self.on_wheel(ev[1])
+            elif ev[0] in ("L", "R"):
+                button = "left" if ev[0] == "L" else "right"
+                sx, sy = ev[1], ev[2]
+                was_open = self.open
+                tab_x, tab_y = client[0] + int(areas[0][0]) - margin, client[1] + int(areas[0][1]) - margin
+                if screen_rects[0][0] <= sx < screen_rects[0][2] and screen_rects[0][1] <= sy < screen_rects[0][3]:
+                    self.tab.click(sx - tab_x, sy - tab_y, button)
+                elif self.open and len(screen_rects) > 1 and screen_rects[1][0] <= sx < screen_rects[1][2] and screen_rects[1][1] <= sy < screen_rects[1][3]:
+                    pan_x, pan_y = client[0] + int(areas[1][0]) - margin, client[1] + int(areas[1][1]) - margin
+                    self.panel.click(sx - pan_x, sy - pan_y, button)
+                if self.open != was_open:
+                    changed_open = True
+                    areas = self.areas(client, scale)
+                    screen_rects = [(client[0] + int(a[0]), client[1] + int(a[1]), client[0] + int(a[2]), client[1] + int(a[3])) for a in areas]
+        if changed_open:
+            self.guard.watch(screen_rects if (self.open and not panel_focused) else None)
         state = (json.dumps(self.filters, sort_keys=True), self.open, tuple(sorted(self.unfolded)), self.scroll, tuple(client), scale, self.badges.ready,
                  i18n.language())
         if state != self.drawn:
@@ -1049,17 +1193,25 @@ class FilterPanel:
             self.tab.set(*panels.render_tab(self.open, scale))
             if self.open:
                 height = (areas[1][3] - areas[1][1]) / scale
-                image, hits, self.scroll = panels.render_filters(self.lines(), height, self.scroll, scale, self.icon)
+                image, hits, self.scroll = panels.render_filters(
+                    self.lines(), height, self.scroll, scale, self.icon, bool(self.filters.get("overlayExtra")))
                 self.panel.set(image, hits)
-        margin = int(panels.MARGIN * scale)
         self.tab.show(client[0] + int(areas[0][0]) - margin, client[1] + int(areas[0][1]) - margin)
         if self.open:
             self.panel.show(client[0] + int(areas[1][0]) - margin, client[1] + int(areas[1][1]) - margin)
+            if not panel_focused:
+                t, p = screen_rects[0], screen_rects[1]
+                if (t[0] <= pt.x < t[2] and t[1] <= pt.y < t[3]) or (p[0] <= pt.x < p[2] and p[1] <= pt.y < p[3]):
+                    focus_window(self.panel.layer.handle)
         else:
             self.panel.hide()
+            self.restore_game_focus()
         return areas
 
     def hide(self):
+        self.open = False
+        self.wheel_acc = 0.0
+        self.restore_game_focus()
         self.tab.hide()
         self.panel.hide()
         self.guard.watch(None)
@@ -1101,12 +1253,18 @@ class FilterPanel:
             self.open = not self.open
         elif kind == "scroll":
             self.scroll = max(self.scroll + action[1], 0)
+        elif kind == "scroll_to":
+            self.scroll = max(int(action[1]), 0)
         elif kind == "fold":
             self.unfolded ^= {action[1]}
         elif kind == "kind" and action[1] in TRACKED_SETTINGS:
             key = TRACKED_SETTINGS[action[1]]
             self.filters[key] = not self.filters[key]
             self.send("PUT", "settings", {key: self.filters[key]})
+            self.changed = time.time()
+        elif kind == "clear_extra":
+            self.filters["overlayExtra"] = []
+            self.send("PUT", "settings", {"overlayExtra": []})
             self.changed = time.time()
         elif kind in ("kind", "label"):
             extra = set(self.filters["overlayExtra"])
@@ -1136,13 +1294,11 @@ class Overlay:
         i18n.language = lambda: self.language
         self.root = tkinter.Tk()
         self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-transparentcolor", KEY_COLOR)
         self.root.geometry("1x1+-100+-100")
-        self.canvas = tkinter.Canvas(self.root, bg=KEY_COLOR, highlightthickness=0, bd=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.root.update_idletasks()
-        self.handle = make_click_through(self.root)
+        self.root.withdraw()
+        self.minimap = LayeredWindow(click_through=True)
+        self.clip_masks = {}  # (size, rim): float32 (size, size, 1) circular feather mask
+        self.minimap_raised = 0
         self.badges = BadgeLoader()
         self.bubble = bubble.Bubble(self.root)
         self.card = bubble.Bubble(self.root, bubble.render_card)
@@ -1152,6 +1308,7 @@ class Overlay:
         self.filter_panel = FilterPanel(self.badges, self.send)
         self.photo_index = {}  # card id: which of its photos is shown
         self.card_shown = None  # (card id, photo count, scale, video id or None) of the card on screen
+        self.big_card_rect = None  # window-relative (x0, y0, x1, y1) of open big-map card so pins never overlap it
         self.video_placed = None  # (window, rect) the video player was last laid on
         self.card.window.bind("<ButtonPress-1>", self.card_clicked)
         self.card.window.bind("<ButtonPress-3>", lambda event: self.card_clicked(event, -1))
@@ -1163,33 +1320,35 @@ class Overlay:
         threading.Thread(target=self.fetch, daemon=True).start()
         self.root.after(RENDER_MS, self.tick)
 
-    def dot(self, x, y, radius, color):
-        self.canvas.create_oval(x - radius - 1, y - radius - 1, x + radius + 1, y + radius + 1, fill="#101318", outline="")
-        self.canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill=color, outline="")
+    def clip_mask(self, size, rim):
+        """Circular feather mask: pins fade out cleanly before reaching the minimap's glowing/translucent rim."""
+        key = (size, round(rim, 1))
+        if key not in self.clip_masks:
+            yy, xx = np.ogrid[:size, :size]
+            center = size / 2.0
+            dist = np.hypot(xx - center, yy - center)
+            inner, outer = rim * 0.84, rim * 0.96
+            alpha = np.clip((outer - dist) / max(outer - inner, 1.0), 0.0, 1.0).astype(np.float32)
+            self.clip_masks[key] = alpha[:, :, None]
+        return self.clip_masks[key]
 
-    def arrow(self, center, angle, rim, size):
-        tip = (center + math.cos(angle) * rim, center + math.sin(angle) * rim)
-        left = (tip[0] - math.cos(angle - 0.5) * size, tip[1] - math.sin(angle - 0.5) * size)
-        right = (tip[0] - math.cos(angle + 0.5) * size, tip[1] - math.sin(angle + 0.5) * size)
-        self.canvas.create_polygon(*tip, *left, *right, fill=TARGET_COLOR, outline="#101318")
-
-    def under_mark(self, x, y, radius):
-        """The underground mark of the opened map, drawn on the minimap canvas."""
-        canvas, width = self.canvas, max(radius / 3.5, 1)
-        canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill="#141925", outline=UNDER_COLOR, width=max(radius / 5, 1))
-        arm = radius * 0.45
-        canvas.create_line(x, y - arm * 1.2, x, y + arm * 1.1, fill=UNDER_COLOR, width=width)
-        canvas.create_line(x - arm, y - arm * 0.4 + arm * 0.1, x, y + arm * 1.1, x + arm, y - arm * 0.4 + arm * 0.1, fill=UNDER_COLOR, width=width)
+    def draw_arrow(self, frame, center, angle, rim, size):
+        """Draws a crisp gold edge pointer outside the circular clip so off-minimap targets stay visible."""
+        tip = (int(round(center + math.cos(angle) * rim)), int(round(center + math.sin(angle) * rim)))
+        left = (int(round(tip[0] - math.cos(angle - 0.5) * size)), int(round(tip[1] - math.sin(angle - 0.5) * size)))
+        right = (int(round(tip[0] - math.cos(angle + 0.5) * size)), int(round(tip[1] - math.sin(angle + 0.5) * size)))
+        poly = np.array([tip, left, right], np.int32)
+        cv2.fillPoly(frame, [poly], (*hex_to_bgr(TARGET_COLOR), 255), cv2.LINE_AA)
+        cv2.polylines(frame, [poly], True, (*hex_to_bgr("#101318"), 255), max(int(round(size / 8)), 1), cv2.LINE_AA)
 
     def apply_alpha(self, alpha):
-        if alpha != self.alpha:
-            self.alpha = alpha
-            self.root.attributes("-alpha", alpha / 100)
+        self.alpha = alpha
 
     def apply_share(self, shared):
         if shared != self.shared:
             self.shared = shared
-            ctypes.windll.user32.SetWindowDisplayAffinity(self.handle, WDA_NONE if shared else WDA_EXCLUDEFROMCAPTURE)
+            self.minimap.set_shared(shared)
+            self.menu.window.layer.set_shared(shared)
             self.bubble.set_shared(shared)
             ctypes.windll.user32.SetWindowDisplayAffinity(self.gear.handle, WDA_NONE if shared else WDA_EXCLUDEFROMCAPTURE)
             self.card.set_shared(shared)
@@ -1198,47 +1357,58 @@ class Overlay:
         region = view["region"]
         size = region["width"]
         scale = view["scale"]
-        geometry = f"{size}x{region['height']}+{region['left']}+{region['top']}"
-        if self.root.geometry() != geometry:
-            self.root.geometry(geometry)
-        self.canvas.delete("all")
-        center = size / 2
+        frame = self.minimap.canvas(size, region["height"])
+        center = size / 2.0
         rim = VISIBLE_RADIUS_1080P * scale
         pixels = scale * view["zoom"] / UNITS_PER_PIXEL_1080P
         badge_size = int(view["badge"] * scale) | 1
+        dot_size = max(int(DOT_1080P * 2 * scale) | 1, 5)
+        trail_size = max(int(3.5 * scale) | 1, 3)
         origin_x, origin_y = round(here[0] * pixels), round(here[1] * pixels)
         visible = []
         for pin in view["pins"]:
             # rounding once per pin and once for the player moves all icons as one block
             dx, dy = round(pin["x"] * pixels) - origin_x, round(pin["y"] * pixels) - origin_y
-            if math.hypot(dx, dy) <= rim:
-                visible.append((math.hypot(dx, dy), dx, dy, pin["label"], pin.get("under", False)))
+            dist = math.hypot(dx, dy)
+            if dist <= rim * 1.04:  # slightly past rim so badges fade smoothly into the circular clip
+                visible.append((dist, dx, dy, pin["label"], pin.get("under", False)))
+        under_icon = under_sprite(self.big.sprites, badge_size)
+        under_offset = badge_size * 0.42
         for _, dx, dy, label, below in sorted(visible, reverse=True):  # nearest on top
-            image = self.badges.get(label, badge_size)
-            if image:
-                self.canvas.create_image(center + dx, center + dy, image=image)
-            else:
-                self.dot(center + dx, center + dy, DOT_1080P * scale, COLORS.get(label, PUZZLE_COLOR))
+            sprite = self.big.badge(label, badge_size)
+            if sprite is None:
+                color = COLORS.get(label, EXTRA_COLOR if str(label) in self.badges.extra else PUZZLE_COLOR)
+                sprite = self.big.dot(color, dot_size)
+            blit(frame, sprite, center + dx, center + dy)
             if below:
-                self.under_mark(center + dx - badge_size * 0.42, center + dy + badge_size * 0.42, max(badge_size * 0.28, 4.5))
+                blit(frame, under_icon, center + dx - under_offset, center + dy + under_offset)
         trail = view.get("trail")
         if trail:
             dx, dy = round(trail["x"] * pixels) - origin_x, round(trail["y"] * pixels) - origin_y
             length = math.hypot(dx, dy)
-            reach = min(length - TRAIL_GAP_1080P * scale, rim - TRAIL_GAP_1080P * scale)
+            reach = min(length - TRAIL_GAP_1080P * scale, rim * 0.9 - TRAIL_GAP_1080P * scale)
             step = TRAIL_STEP_1080P * scale
+            trail_dot = self.big.dot(TARGET_COLOR, trail_size)
             for index in range(1, int(reach / step) + 1 if reach > 0 else 0):
-                self.dot(center + dx * index * step / length, center + dy * index * step / length, 1.5 * scale, TARGET_COLOR)
+                blit(frame, trail_dot, center + dx * index * step / length, center + dy * index * step / length)
         target = view.get("target")
+        off_rim_angle = None
         if target:
             dx, dy = round(target["x"] * pixels) - origin_x, round(target["y"] * pixels) - origin_y
-            if math.hypot(dx, dy) <= rim:
-                radius = DOT_1080P * 2 * scale
-                self.canvas.create_oval(center + dx - radius, center + dy - radius, center + dx + radius,
-                                        center + dy + radius, outline=TARGET_COLOR, width=max(int(2 * scale), 2))
+            if math.hypot(dx, dy) <= rim * 0.94:
+                blit(frame, self.big.ring(int(DOT_1080P * 6 * scale) | 1, max(int(2.5 * scale), 2)), center + dx, center + dy)
             else:
-                self.arrow(center, math.atan2(dy, dx), rim, 12 * scale)
-        self.root.deiconify()
+                off_rim_angle = math.atan2(dy, dx)
+        # Apply smooth circular feather clip to all premultiplied BGRA channels
+        mask = self.clip_mask(size, rim)
+        if frame.shape[0] == mask.shape[0] and frame.shape[1] == mask.shape[1]:
+            frame[:] = (frame.astype(np.float32) * mask).astype(np.uint8)
+        if off_rim_angle is not None:
+            self.draw_arrow(frame, center, off_rim_angle, rim * 0.95, 12 * scale)
+        self.minimap.present(region["left"], region["top"], view["alpha"])
+        if time.time() - self.minimap_raised > RAISE_SECONDS:
+            self.minimap.raise_()
+            self.minimap_raised = time.time()
 
     def pin_clicked(self, pin, button):
         self.send("POST", "overlay/pin", {"id": pin["id"], "map": pin["map"], "x": pin["x"], "y": pin["y"], "label": pin["label"], "button": button})
@@ -1307,6 +1477,7 @@ class Overlay:
         """The card of a pin clicked on the opened map, beside that pin; its photos change with a click."""
         card = big and big.get("card")
         if not card or not self.big.drawn:
+            self.big_card_rect = None
             self.card.set_clickable(False)
             return self.card.hide()
         scale = big["scale"]
@@ -1318,14 +1489,18 @@ class Overlay:
         card_width, card_height = self.card.size
         limit = min(width * PANEL_RIGHT, width * big["cover"] if big.get("cover") else width)
         spot_x = x + gap if x + gap + card_width <= limit else x - gap - card_width
-        filters_end = max([area[2] for area in self.big.covered], default=0)
+        filters_end = max([area[2] for area in self.big.covered if area != self.big_card_rect], default=0)
         if spot_x < filters_end:  # not under the open filters
             spot_x = x + gap
         spot_y = min(max(y - card_height / 2, 0), height - card_height)
-        if not self.card.target:
-            raise_window(self.card.handle)  # the map layer, shown later, would hide it
+        margin = bubble.MARGIN * scale
+        self.big_card_rect = (spot_x + margin - 6, spot_y + margin - 6, spot_x + card_width - margin + 6, spot_y + card_height - margin + 6)
         self.card.set_clickable(True)  # the opened map has a cursor
-        return self.card.show(content, (left + int(spot_x), top + int(spot_y)), scale)
+        result = self.card.show(content, (left + int(spot_x), top + int(spot_y)), scale)
+        if self.big.raised >= self.card.raised:
+            raise_window(self.card.handle)  # always stay strictly above BigLayer's map icons
+            self.card.raised = time.time()
+        return result
 
     def send(self, method, path, body=None):
         data = json.dumps(body).encode("utf8") if body is not None else b""
@@ -1339,17 +1514,31 @@ class Overlay:
             pass
 
     def start_drag(self, event):
-        self.dragging = (event.x_root - self.bubble.position[0], event.y_root - self.bubble.position[1])
+        self.dragging = (event.x_root - self.bubble.position[0], event.y_root - self.bubble.position[1], event.x_root, event.y_root)
 
     def drag(self, event):
-        if self.dragging:
-            self.bubble.position = (event.x_root - self.dragging[0], event.y_root - self.dragging[1])
-            self.bubble.present()
+        if not self.dragging:
+            return
+        if not (ctypes.windll.user32.GetAsyncKeyState(VK_MENU) & 0x8000):
+            return self.end_drag(event)  # Alt released before mouse up: save last valid spot instead of center warp
+        ox, oy, last_x, last_y = self.dragging
+        view = self.latest or {}
+        client = view.get("client")
+        if is_cursor_warped(event.x_root, event.y_root, (last_x, last_y), client):
+            return
+        nx, ny = event.x_root - ox, event.y_root - oy
+        if client:
+            bw, bh = self.bubble.size
+            nx = min(max(nx, client[0]), client[0] + client[2] - bw)
+            ny = min(max(ny, client[1]), client[1] + client[3] - bh)
+        self.dragging = (ox, oy, event.x_root, event.y_root)
+        self.bubble.position = (int(nx), int(ny))
+        self.bubble.present()
 
     def end_drag(self, event):
         view = self.latest
         dragged, self.dragging = self.dragging, None
-        if not dragged or not view or not view.get("show"):
+        if not dragged or not view or not (view.get("show") or view.get("inPlay")):
             return
         left, top, _, _ = view["client"]
         x, y = self.bubble.position
@@ -1438,61 +1627,88 @@ class Overlay:
                 self.closing = self.failures >= MAX_FAILURES
                 self.latest = {"show": False}
             time.sleep(BIG_POLL_SECONDS if self.latest.get("bigmap") else POLL_SECONDS)
+        # If the UI loop failed to tear down within 1s, exit cleanly so no stale overlay window lingers.
+        time.sleep(1.0)
+        os._exit(0)
 
     def tick(self):
         if self.closing:
+            self.filter_panel.hide()
+            self.big.hide()
+            self.minimap.hide()
             self.root.destroy()
             return
-        view = self.latest
-        big = view and view.get("bigmap")
-        self.language = (big or view or {}).get("language") or self.language
-        if big:
-            if view is not self.seen_big:
-                self.seen_big = view
-                self.big.update(big)
-            self.big.cover = big.get("cover")
-            if big.get("cover"):  # a game panel is open on the right: the filters would lie over it
-                self.filter_panel.hide()
-                self.big.covered = []
+        try:
+            view = self.latest
+            big = view and view.get("bigmap")
+            self.language = (big or view or {}).get("language") or self.language
+            if big:
+                if view is not self.seen_big:
+                    self.seen_big = view
+                    self.big.update(big)
+                self.big.cover = big.get("cover")
+                if big.get("cover"):  # a game panel is open on the right: the filters would lie over it
+                    self.filter_panel.hide()
+                    covered = []
+                else:
+                    covered = self.filter_panel.show(big["filters"], big["client"], big["scale"])
+                if self.big_card_rect and big.get("card"):
+                    covered = [*covered, self.big_card_rect]
+                self.big.covered = covered
+                self.big.show(time.time())
             else:
-                self.big.covered = self.filter_panel.show(big["filters"], big["client"], big["scale"])
-            self.big.show(time.time())
-        else:
-            self.big.hide()
-            self.filter_panel.hide()
-        if view and view["show"]:
-            self.apply_share(view.get("share", False))
-            self.apply_alpha(view.get("alpha", 100))
-            if view["captured"] != self.seen_capture:
-                self.seen_capture = view["captured"]
-                self.smoother.update(view["x"], view["y"], view["captured"], view["zoom"])
-            here = self.smoother.at(time.time())
-            pixels = view["scale"] * view["zoom"] / UNITS_PER_PIXEL_1080P
-            state = (round(here[0] * pixels / MIN_REDRAW_PIXELS), round(here[1] * pixels / MIN_REDRAW_PIXELS), len(view["pins"]),
-                     view.get("target"), view.get("trail"), view["badge"], self.badges.ready)
-            if state != self.drawn:
-                self.draw(view, here)
-                self.drawn = state
-            self.show_bubble(view)
-            self.show_card(view)
-            if view.get("menu"):
+                self.big.hide()
+                self.filter_panel.hide()
+                self.big_card_rect = None
+            in_play = bool(view and (view.get("show") or view.get("inPlay")))
+            if view and view.get("show"):
+                self.apply_share(view.get("share", False))
+                self.apply_alpha(view.get("alpha", 100))
+                if view["captured"] != self.seen_capture:
+                    self.seen_capture = view["captured"]
+                    self.smoother.update(view["x"], view["y"], view["captured"], view["zoom"])
+                here = self.smoother.at(time.time())
+                pixels = view["scale"] * view["zoom"] / UNITS_PER_PIXEL_1080P
+                state = (round(here[0] * pixels / MIN_REDRAW_PIXELS), round(here[1] * pixels / MIN_REDRAW_PIXELS), round(view["zoom"], 2),
+                         len(view["pins"]), view.get("target"), view.get("trail"), view["badge"], view.get("alpha", 100), self.badges.ready)
+                if state != self.drawn:
+                    self.draw(view, here)
+                    self.drawn = state
+                elif time.time() - self.minimap_raised > RAISE_SECONDS:
+                    self.minimap.raise_()
+                    self.minimap_raised = time.time()
+            else:
+                self.minimap.hide()
+                self.drawn = None
+                self.seen_capture = None
+                self.smoother = Smoother()
+            if in_play:
+                self.apply_share(view.get("share", False))
+                self.apply_alpha(view.get("alpha", 100))
+                self.show_bubble(view)
+                self.show_card(view)
+                self.gear.show(view.get("gear", (-1, -1)), view["client"], view["scale"])
+            else:
+                self.gear.hide()
+                self.bubble.hide()
+                self.show_big_card(big)
+            if view and view.get("menu") and view.get("client"):
+                self.apply_share(view.get("share", False))
                 self.menu.show({**view["settings"], "share": view.get("share", False), "route": view.get("route", False), "pick": view.get("pick"),
                                 "keyNames": view.get("keyNames"), "faces": view.get("faces")}, view["client"], view["scale"])
                 self.menu.poll_key()
             else:
                 self.menu.hide()
-            self.gear.show(view.get("gear", (-1, -1)), view["client"], view["scale"])
-        else:
-            self.gear.hide()
-            self.bubble.hide()
-            self.show_big_card(big)
-            self.menu.hide()
-            self.drawn = None
-            self.seen_capture = None
-            self.smoother = Smoother()
-            self.root.withdraw()
-        self.place_video((view or {}).get("video"))
-        self.root.after(RENDER_MS, self.tick)
+            self.place_video((view or {}).get("video"))
+        except Exception:
+            import traceback
+            try:
+                (paths.DATA_DIR / "overlay_error.log").write_text(traceback.format_exc(), encoding="utf8")
+            except OSError:
+                pass
+        finally:
+            if not self.closing:
+                self.root.after(RENDER_MS, self.tick)
 
     def run(self):
         self.root.mainloop()

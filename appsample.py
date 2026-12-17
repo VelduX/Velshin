@@ -15,8 +15,10 @@ from pathlib import Path
 
 import numpy as np
 
+import paths
+
 DATA_URL = "https://game-data.lemonapi.com/gim/markers_all.v5.compressed.json"
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = paths.DATA_DIR
 MATCH_DISTANCE = 1.5  # map units
 FALLBACK_DISTANCE = 0.5
 FALLBACK_BATCH = 200

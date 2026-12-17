@@ -7,9 +7,11 @@ import sys
 import urllib.request
 from pathlib import Path
 
+import paths
+
 API = "https://sg-public-api-static.hoyolab.com/common/map_user/ys_obc"
 HEADERS = {"Referer": "https://act.hoyolab.com/", "User-Agent": "Mozilla/5.0"}
-DATA_DIR = Path(__file__).parent / "data"
+DATA_DIR = paths.DATA_DIR
 
 MAP_IDS = [2, 7, 9, 34, 36, 37, 40]  # Teyvat, then the separate underground/special maps
 FLOOR_MAP_ID = 2  # caves, ruins and Fontaine's lake bed are drawn as floors over Teyvat
@@ -17,7 +19,7 @@ FLOOR_MAP_ID = 2  # caves, ruins and Fontaine's lake bed are drawn as floors ove
 CHEST_LABELS = {17, 44, 45, 46, 269}
 OCULUS_LABELS = {5, 6, 194, 403, 508, 626, 694, 833, 141, 357}  # oculi, then Crimson Agate and Lumenspar, picked up the same way
 PUZZLE_GROUP = "Puzzle Chest"
-WAYPOINT_LABELS = {2, 3}  # Statue of The Seven, Teleport Waypoint
+WAYPOINT_LABELS = {2, 3, 154}  # Statue of The Seven, Teleport Waypoint, Domain
 EXTRA_KINDS = {
     "Waypoints": "waypoint", "Special Items": "special", "Local Specialties": "specialty",
     "Experience": "experience", "Enemies": "enemy", "Inventory / Materials": "material",

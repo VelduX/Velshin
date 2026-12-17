@@ -183,5 +183,22 @@
   "Paket eksik": "Package missing",
   "Sende": "Owned",
   "Eksik": "Missing",
-  "İşaretsiz": "Unmarked"
+  "İşaretsiz": "Unmarked",
+  "Oculus alınca": "On collecting an oculus",
+  "Otomatik işaretle": "Auto-mark",
+  "Oculus toplayınca sol kenardaki bildirim ikonunu algılayıp otomatik işaretler": "Detects the left-side pickup icon when you grab an oculus and marks it automatically",
+  "Kaydırırken gizle": "Hide while dragging",
+  "Büyük haritayı kaydırırken ikonları geçici gizler": "Temporarily hides icons while dragging the opened map",
+  "Oyun içi ayar menüsü": "In-game settings menu",
+  "Aç / Kapat": "Toggle",
+  "Açılışta haritayı aç": "Open map on launch",
+  "Kapalıyken VelShin sağ alttaki sistem tepsisinde başlar; harita istediğin zaman açılır": "When off, VelShin starts in the system tray and you can open the map anytime",
+  "Sürüm": "Version",
+  "Güncelleme denetle": "Check for updates",
+  "Güncelle": "Update",
+  "Güncelleme kontrol ediliyor…": "Checking for updates…",
+  "Yeni sürüm hazır: v{0}": "New version ready: v{0}",
+  "Zaten güncel (v{0}).": "Already up to date (v{0}).",
+  "Güncelleme indiriliyor, bitince yeniden açılacak…": "Downloading update, VelShin will restart automatically…",
+  "İndirme başarısız.": "Download failed."
 }
