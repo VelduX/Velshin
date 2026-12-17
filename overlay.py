@@ -1028,10 +1028,11 @@ class BigLayer:
             seen &= ~((across >= panel_left * width) & (across < panel_right * width) & (down >= panel_top * height) & (down < panel_bottom * height))
         if self.cover:
             seen &= across < self.cover * width
-        for panel_left, panel_top, panel_right, panel_bottom in self.covered:
-            seen &= ~((across >= panel_left) & (across < panel_right) & (down >= panel_top) & (down < panel_bottom))
         badge_size = int(view["badge"] * scale) | 1
         dot_size = int(BIG_DOT_1080P * 2 * scale) | 1
+        pad = badge_size // 2 + 4
+        for panel_left, panel_top, panel_right, panel_bottom in self.covered:
+            seen &= ~((across >= panel_left - pad) & (across < panel_right + pad) & (down >= panel_top - pad) & (down < panel_bottom + pad))
         shown, counts = self.group(np.flatnonzero(seen), across, down, badge_size)
         kinds = {}
         for index in shown[::-1]:  # the most wanted last, so on top
@@ -1216,6 +1217,16 @@ class FilterPanel:
         self.panel.hide()
         self.guard.watch(None)
 
+    def raise_above(self):
+        """Keeps the filter pill and open dropdown strictly above BigLayer's map icons."""
+        now = time.time()
+        if self.tab.layer.shown:
+            self.tab.layer.raise_()
+            self.tab.raised = now
+        if self.open and self.panel.layer.shown:
+            self.panel.layer.raise_()
+            self.panel.raised = now
+
     def icon(self, label, size):
         """The map badge of a label as a picture, or None until it is downloaded."""
         key = (label, size)
@@ -1352,6 +1363,8 @@ class Overlay:
             self.bubble.set_shared(shared)
             ctypes.windll.user32.SetWindowDisplayAffinity(self.gear.handle, WDA_NONE if shared else WDA_EXCLUDEFROMCAPTURE)
             self.card.set_shared(shared)
+            self.filter_panel.tab.layer.set_shared(shared)
+            self.filter_panel.panel.layer.set_shared(shared)
 
     def draw(self, view, here):
         region = view["region"]
@@ -1643,6 +1656,7 @@ class Overlay:
             big = view and view.get("bigmap")
             self.language = (big or view or {}).get("language") or self.language
             if big:
+                self.apply_share(big.get("share", False))
                 if view is not self.seen_big:
                     self.seen_big = view
                     self.big.update(big)
@@ -1656,6 +1670,8 @@ class Overlay:
                     covered = [*covered, self.big_card_rect]
                 self.big.covered = covered
                 self.big.show(time.time())
+                if not big.get("cover") and self.big.raised >= self.filter_panel.tab.raised:
+                    self.filter_panel.raise_above()
             else:
                 self.big.hide()
                 self.filter_panel.hide()
