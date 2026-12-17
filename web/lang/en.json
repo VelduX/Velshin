@@ -192,13 +192,13 @@
   "Oyun içi ayar menüsü": "In-game settings menu",
   "Aç / Kapat": "Toggle",
   "Açılışta haritayı aç": "Open map on launch",
-  "Kapalıyken VelShin sağ alttaki sistem tepsisinde başlar; harita istediğin zaman açılır": "When off, VelShin starts in the system tray and you can open the map anytime",
+  "Kapalıyken Velshin sağ alttaki sistem tepsisinde başlar; harita istediğin zaman açılır": "When off, Velshin starts in the system tray and you can open the map anytime",
   "Sürüm": "Version",
   "Güncelleme denetle": "Check for updates",
   "Güncelle": "Update",
   "Güncelleme kontrol ediliyor…": "Checking for updates…",
   "Yeni sürüm hazır: v{0}": "New version ready: v{0}",
   "Zaten güncel (v{0}).": "Already up to date (v{0}).",
-  "Güncelleme indiriliyor, bitince yeniden açılacak…": "Downloading update, VelShin will restart automatically…",
+  "Güncelleme indiriliyor, bitince yeniden açılacak…": "Downloading update, Velshin will restart automatically…",
   "İndirme başarısız.": "Download failed."
 }

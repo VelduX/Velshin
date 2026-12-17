@@ -239,7 +239,7 @@ def render_menu(settings, scale, face):
     height = MENU_HEADER + 10 + body + 12 + MENU_FOOTER
     painter = Painter(width, height, scale)
     painter.body()
-    header(painter, width, "VelShin", tr("Oyun içi ayarlar · Alt basılıyken fare çıkar"))
+    header(painter, width, "Velshin", tr("Oyun içi ayarlar · Alt basılıyken fare çıkar"))
     divider = MENU_PAD + MENU_COLUMN + MENU_GAP / 2
     painter.draw.line((*painter.at(divider, MENU_HEADER + 14), *painter.at(divider, height - MENU_FOOTER - 12)), fill=LINE, width=max(painter.px(1), 1))
     for column, rows in enumerate((left, right)):

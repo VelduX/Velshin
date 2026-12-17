@@ -1,4 +1,4 @@
-"""Builds a clean, source-free portable VelShin.exe package in dist/VelShin/ and dist/VelShin.zip.
+"""Builds a clean, source-free portable Velshin.exe package in dist/Velshin/ and dist/Velshin.zip.
 
 Usage:
     python build_exe.py
@@ -11,9 +11,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STAGE_BASE = ROOT / "build" / "stage"
-STAGE_DIR = STAGE_BASE / "VelShin"
-DIST_DIR = ROOT / "dist" / "VelShin"
-ZIP_PATH = ROOT / "dist" / "VelShin.zip"
+STAGE_DIR = STAGE_BASE / "Velshin"
+DIST_DIR = ROOT / "dist" / "Velshin"
+ZIP_PATH = ROOT / "dist" / "Velshin.zip"
 
 HIDDEN_IMPORTS = [
     "paths", "server", "tracker", "overlay", "panels", "bubble", "hotkeys",
@@ -36,13 +36,13 @@ ADD_DATA = [
     ("app.ico", "."),
 ]
 
-FRIEND_README = """VelShin - Kurulum ve Kullanım
+FRIEND_README = """Velshin - Kurulum ve Kullanım
 
-1. Klasörün tamamını bir yere çıkar (VelShin.exe ve _internal aynı klasörde kalmalı).
-2. VelShin.exe dosyasına çift tıkla ve Windows yönetici onayını kabul et
+1. Klasörün tamamını bir yere çıkar (Velshin.exe ve _internal aynı klasörde kalmalı).
+2. Velshin.exe dosyasına çift tıkla ve Windows yönetici onayını kabul et
    (oyun yönetici olarak çalıştığı için tuşların algılanması için gerekir).
 3. İlk açılışta harita verileri ve mozaikler otomatik iner (~1 dakika sürer).
-4. VelShin sağ alttaki Sistem Tepsisinde (System Tray) çalışır:
+4. Velshin sağ alttaki Sistem Tepsisinde (System Tray) çalışır:
    - Tepsi ikonuna sol tık: Büyük harita / ayar penceresini açar (kapatınca overlay kapanmaz).
    - Tepsi ikonuna sağ tık: Katman, güncelleme ve Çıkış menüsü.
 5. Oyunu Kenarlıksız Pencere (Borderless Windowed) modunda çalıştır.
@@ -70,7 +70,7 @@ def main():
         "--clean",
         "--onedir",
         "--windowed",
-        "--name", "VelShin",
+        "--name", "Velshin",
         "--distpath", str(STAGE_BASE),
         "--icon", str(ROOT / "app.ico"),
     ]
@@ -97,9 +97,9 @@ def main():
     with zipfile.ZipFile(ZIP_PATH, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
         for file_path in sorted(STAGE_DIR.rglob("*")):
             if file_path.is_file():
-                archive.write(file_path, Path("VelShin") / file_path.relative_to(STAGE_DIR))
+                archive.write(file_path, Path("Velshin") / file_path.relative_to(STAGE_DIR))
 
-    # Sync dist/VelShin if it is not currently open
+    # Sync dist/Velshin if it is not currently open
     synced = False
     try:
         if DIST_DIR.exists():
@@ -107,11 +107,11 @@ def main():
         shutil.copytree(STAGE_DIR, DIST_DIR)
         synced = True
     except OSError:
-        print("Not: dist/VelShin şu an açık olduğu için kopyalanmadı; güncel sürüm dist/VelShin.zip içinde hazır.")
+        print("Not: dist/Velshin şu an açık olduğu için kopyalanmadı; güncel sürüm dist/Velshin.zip içinde hazır.")
 
     size_mb = ZIP_PATH.stat().st_size / (1024 * 1024)
     if synced:
-        print(f"Hazır: {DIST_DIR / 'VelShin.exe'}")
+        print(f"Hazır: {DIST_DIR / 'Velshin.exe'}")
     print(f"ZIP:   {ZIP_PATH} ({size_mb:.1f} MB)")
 
 

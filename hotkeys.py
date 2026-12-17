@@ -16,7 +16,7 @@ GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_CAPTION, WS_THICKFRAME, WS_SYSMENU, WS_MINIMIZEBOX, WS_MAXIMIZEBOX = 0x00C00000, 0x00040000, 0x00080000, 0x00020000, 0x00010000
 WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_NOACTIVATE, WS_EX_APPWINDOW = 0x80, 0x8, 0x08000000, 0x40000
 WM_CLOSE = 0x0010
-MINI_TITLE = "VelShin Mini"
+MINI_TITLE = "Velshin Mini"
 # Edge otherwise downloads its wallet, shopping and AI parts into every profile, hundreds of MB the app never uses
 BROWSER_FLAGS = ("--no-first-run", "--disable-component-update", "--disk-cache-size=52428800")
 MINI_WIDTH, MINI_HEIGHT = 340, 380

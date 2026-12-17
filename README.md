@@ -1,6 +1,6 @@
 <div align="center">
 
-# VelShin
+# Velshin
 
 **Real-time computer-vision in-game map overlay, live position tracker & exploration route planner for Genshin Impact.**
 
@@ -14,7 +14,7 @@
 
 <br>
 
-![VelShin In-Game Overlay](docs/screenshots/hero-overlay.jpg)
+![Velshin In-Game Overlay](docs/screenshots/hero-overlay.jpg)
 
 </div>
 
@@ -22,7 +22,7 @@
 
 > [!NOTE]
 > ### Safety & Transparency
-> VelShin **does not read game memory**, **does not inject DLLs**, **does not modify game files**, and **does not sniff network packets**. It works purely through OpenCV screen capture matching of the minimap and opened world map, rendering transparent Win32 layered windows on top of the game. Even so, it is a third-party companion tool. Use at your own discretion.
+> Velshin **does not read game memory**, **does not inject DLLs**, **does not modify game files**, and **does not sniff network packets**. It works purely through OpenCV screen capture matching of the minimap and opened world map, rendering transparent Win32 layered windows on top of the game. Even so, it is a third-party companion tool. Use at your own discretion.
 
 ## Screenshots
 
@@ -46,12 +46,12 @@
 
 ## Quick Start
 
-1. Download **`VelShin.zip`** from [**Releases**](https://github.com/VelduX/Velshin/releases/latest) and extract it to a folder *(keep `VelShin.exe` and `_internal` in the same folder)*.
-2. Double-click `VelShin.exe` and approve the Windows UAC prompt *(required so global hotkeys work while Genshin Impact runs elevated)*.
+1. Download **`Velshin.zip`** from [**Releases**](https://github.com/VelduX/Velshin/releases/latest) and extract it to a folder *(keep `Velshin.exe` and `_internal` in the same folder)*.
+2. Double-click `Velshin.exe` and approve the Windows UAC prompt *(required so global hotkeys work while Genshin Impact runs elevated)*.
 3. On first launch, official map data and tracking mosaics download automatically *(takes about 1 minute)*.
 4. Run Genshin Impact in **Borderless Windowed** or **Windowed** mode.
 
-> **Tip:** VelShin lives in the **Windows System Tray** (bottom-right). Left-click the tray icon to open the companion web map and settings window; right-click to toggle the overlay, check for updates, restart, or exit. Closing the companion window keeps the in-game overlay running.
+> **Tip:** Velshin lives in the **Windows System Tray** (bottom-right). Left-click the tray icon to open the companion web map and settings window; right-click to toggle the overlay, check for updates, restart, or exit. Closing the companion window keeps the in-game overlay running.
 
 ## Default In-Game Hotkeys
 
@@ -78,7 +78,7 @@ Every hotkey can be rebound inside the in-game settings (`9`) or the companion w
 
 ## Feedback & Bug Reports
 
-VelShin is actively developed and community feedback helps a lot:
+Velshin is actively developed and community feedback helps a lot:
 - Found a tracking issue in a specific region or a UI bug? [**Open a Bug Report**](https://github.com/VelduX/Velshin/issues/new?template=bug_report.md).
 - Have an idea or feature request? [**Submit a Feature Request**](https://github.com/VelduX/Velshin/issues/new?template=feature_request.md).
 
@@ -95,7 +95,7 @@ start.bat
 
 Or launch directly with `python app.py`.
 
-To build the portable `VelShin.exe` + `VelShin.zip` package:
+To build the portable `Velshin.exe` + `Velshin.zip` package:
 
 ```bash
 python -m pip install pyinstaller

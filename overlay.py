@@ -559,14 +559,14 @@ class LayeredWindow:
         instance = kernel32.GetModuleHandleW(None)
         if LayeredWindow.procedure is None:
             LayeredWindow.procedure = WNDPROC(LayeredWindow.dispatch)
-            user32.RegisterClassW(ctypes.byref(WNDCLASS(0, LayeredWindow.procedure, 0, 0, instance, None, None, None, None, "VelShinLayer")))
+            user32.RegisterClassW(ctypes.byref(WNDCLASS(0, LayeredWindow.procedure, 0, 0, instance, None, None, None, None, "VelshinLayer")))
         # not WS_EX_TRANSPARENT by default: clicks pass through every see-through pixel and stop only on the icons
         style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
         if not focusable:
             style |= WS_EX_NOACTIVATE
         if click_through:
             style |= WS_EX_TRANSPARENT
-        self.handle = user32.CreateWindowExW(style, "VelShinLayer", "VelShin", WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
+        self.handle = user32.CreateWindowExW(style, "VelshinLayer", "Velshin", WS_POPUP, 0, 0, 1, 1, None, None, instance, None)
         LayeredWindow.windows[self.handle] = self
         user32.SetWindowDisplayAffinity(self.handle, WDA_EXCLUDEFROMCAPTURE)
         self.screen = user32.GetDC(None)

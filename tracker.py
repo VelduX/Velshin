@@ -1587,7 +1587,7 @@ def game_has_focus():
 
 
 def game_or_overlay_focused(window):
-    """True only when Genshin Impact itself or our own VelShin overlay panel is the foreground window.
+    """True only when Genshin Impact itself or our own Velshin overlay panel is the foreground window.
     Prevents TOPMOST in-game overlays from floating over Discord, browsers, or desktop on Alt-Tab."""
     user32 = ctypes.windll.user32
     user32.GetForegroundWindow.restype = wintypes.HWND
@@ -1599,12 +1599,12 @@ def game_or_overlay_focused(window):
     cls = ctypes.create_unicode_buffer(64)
     user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetClassNameW(fg, cls, 64)
-    if cls.value == "VelShinLayer":
+    if cls.value == "VelshinLayer":
         return True
     title = ctypes.create_unicode_buffer(64)
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW(fg, title, 64)
-    return title.value == "VelShin Video"
+    return title.value == "Velshin Video"
 
 
 def is_covered(window, region):

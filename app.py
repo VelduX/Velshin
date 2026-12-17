@@ -1,6 +1,6 @@
-"""System Tray launcher & unified entry point for both source runs and the packaged VelShin.exe.
+"""System Tray launcher & unified entry point for both source runs and the packaged Velshin.exe.
 
-Runs VelShin in the Windows System Tray so the in-game overlay stays alive on both single-monitor
+Runs Velshin in the Windows System Tray so the in-game overlay stays alive on both single-monitor
 and dual-monitor setups without forcing a large background window open. The companion map window
 can be opened anytime from the tray icon (and closing it never stops the overlay).
 """
@@ -27,7 +27,7 @@ START_TIMEOUT = 60  # includes the time to answer the Windows UAC prompt
 FIRST_RUN_TIMEOUT = 600  # first launch downloads HoYoLAB pins + map mosaics
 STOP_TIMEOUT = 8
 SW_HIDE = 0
-WINDOW_TITLE = "VelShin"
+WINDOW_TITLE = "Velshin"
 BROWSER_WINDOW_CLASS = "Chrome_WidgetWin_1"
 CACHE_FOLDERS = ("Cache", "Code Cache", "GPUCache")
 # parts Edge downloaded before BROWSER_FLAGS stopped it; nothing in the app needs them
@@ -37,7 +37,7 @@ CODE_FILES = [ASSETS / name for name in ("server.py", "tracker.py", "overlay.py"
 
 
 def dispatch_helper():
-    """Handles sub-process modes so a single packaged VelShin.exe can run every component."""
+    """Handles sub-process modes so a single packaged Velshin.exe can run every component."""
     args = sys.argv[1:]
     if not args:
         return False
@@ -163,7 +163,7 @@ def find_window():
 
 
 def brand_window(hwnd):
-    """Applies VelShin's own icon (titlebar + taskbar) and native Windows dark titlebar so it never looks like Edge."""
+    """Applies Velshin's own icon (titlebar + taskbar) and native Windows dark titlebar so it never looks like Edge."""
     if not hwnd:
         return
     user32 = ctypes.windll.user32
@@ -234,7 +234,7 @@ def show_splash(done_event):
     root.geometry(f"{w}x{h}+{x}+{y}")
     frame = tkinter.Frame(root, bg="#1c222d", highlightbackground="#d3bc8e", highlightthickness=1)
     frame.pack(fill="both", expand=True)
-    tkinter.Label(frame, text="VelShin", fg="#d3bc8e", bg="#1c222d", font=("Segoe UI", 16, "bold")).pack(pady=(16, 4))
+    tkinter.Label(frame, text="Velshin", fg="#d3bc8e", bg="#1c222d", font=("Segoe UI", 16, "bold")).pack(pady=(16, 4))
     status = tkinter.Label(frame, text="İlk açılış: harita verileri indiriliyor…\nBu işlem bir kez yapılır (yaklaşık 1 dakika).",
                            fg="#ece5d8", bg="#1c222d", font=("Segoe UI", 10), justify="center")
     status.pack(pady=(2, 12))
@@ -263,7 +263,7 @@ def main():
     if sys.stdout is None:
         sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf8")
     try:
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VelduX.VelShin")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("VelduX.Velshin")
     except (OSError, AttributeError):
         pass
 
@@ -301,11 +301,11 @@ def main():
         info = api_post(HOST, PORT, "/api/update/check", timeout=15) or {}
         if not info.get("available"):
             if app_tray:
-                app_tray.notify("VelShin Güncel", f"Zaten en son sürüm (v{info.get('current', '?')}) yüklü.")
+                app_tray.notify("Velshin Güncel", f"Zaten en son sürüm (v{info.get('current', '?')}) yüklü.")
             return
         if paths.FROZEN:
             if app_tray:
-                app_tray.notify("Güncelleme İndiriliyor", f"v{info.get('latest')} indiriliyor, bitince VelShin yeniden açılacak…")
+                app_tray.notify("Güncelleme İndiriliyor", f"v{info.get('latest')} indiriliyor, bitince Velshin yeniden açılacak…")
             res = api_post(HOST, PORT, "/api/update/install", timeout=180)
             if res and res.get("ok"):
                 if app_tray:

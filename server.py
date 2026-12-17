@@ -1217,7 +1217,7 @@ def show_card(map_id, point_id, name, x, y):
 
 
 VIDEO_ID = re.compile(r"^[\w-]{11}$")
-VIDEO_TITLE = "VelShin Video"  # the player page's title, how its window is found
+VIDEO_TITLE = "Velshin Video"  # the player page's title, how its window is found
 VIDEO_WIDTH = 0.5  # of the game window's width
 VIDEO_BAR_1080P = 34  # the player's own top bar with its close button
 video = {"window": None, "serial": 0}

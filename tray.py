@@ -1,4 +1,4 @@
-"""Native Windows System Tray icon & menu for VelShin (pure Win32 ctypes, zero extra dependencies)."""
+"""Native Windows System Tray icon & menu for Velshin (pure Win32 ctypes, zero extra dependencies)."""
 import ctypes
 import threading
 import time
@@ -33,8 +33,8 @@ ID_UPDATE = 1004
 ID_RESTART = 1005
 ID_EXIT = 1006
 
-TRAY_CLASS = "VelShinTrayClass"
-TRAY_TITLE = "VelShinTrayWindow"
+TRAY_CLASS = "VelshinTrayClass"
+TRAY_TITLE = "VelshinTrayWindow"
 
 
 class GUID(ctypes.Structure):
@@ -235,7 +235,7 @@ class TrayApp:
             self.icon = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
         if not self.icon:
             self.icon = user32.LoadIconW(None, ctypes.c_void_p(32512))
-        data = self._nid(NIF_MESSAGE | NIF_ICON | NIF_TIP, tip=f"VelShin v{version.VERSION}")
+        data = self._nid(NIF_MESSAGE | NIF_ICON | NIF_TIP, tip=f"Velshin v{version.VERSION}")
         ctypes.windll.shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(data))
         if show_startup_balloon:
             state = self.get_state() or {}
@@ -243,7 +243,7 @@ class TrayApp:
                 body = "Arka planda çalışıyor. Oyun içi ayarlar: 9 · Harita: tepsi ikonuna tıkla."
             else:
                 body = "Running in the tray. In-game settings: 9 · Map: click the tray icon."
-            self.notify(f"VelShin v{version.VERSION}", body)
+            self.notify(f"Velshin v{version.VERSION}", body)
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))

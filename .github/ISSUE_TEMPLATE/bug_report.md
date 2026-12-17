@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Report a tracking, overlay, or map bug in VelShin
+about: Report a tracking, overlay, or map bug in Velshin
 title: "[Bug] "
 labels: bug
 ---
@@ -9,7 +9,7 @@ labels: bug
 <!-- e.g. Natlan Stadium, Sumeru Desert west border, Fontaine underground -->
 
 ### Version
-- [ ] Portable EXE (`VelShin.exe`), Version: `v1.0.0`
+- [ ] Portable EXE (`Velshin.exe`), Version: `v1.0.0`
 - [ ] From Source (`python app.py`)
 
 ### Display & Game Settings

@@ -20,7 +20,7 @@ MODE_SCRIPTS = {
 
 
 def spawn_command(mode, *extra):
-    """Command list to launch one of VelShin's helper modes in either source or frozen EXE builds."""
+    """Command list to launch one of Velshin's helper modes in either source or frozen EXE builds."""
     if FROZEN:
         return [sys.executable, f"--{mode}", *extra]
     script = MODE_SCRIPTS[mode]
