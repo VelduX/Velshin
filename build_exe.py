@@ -18,7 +18,7 @@ ZIP_PATH = ROOT / "dist" / "Velshin.zip"
 HIDDEN_IMPORTS = [
     "paths", "server", "tracker", "overlay", "panels", "bubble", "hotkeys",
     "route", "appsample", "sync_map", "build_mosaic", "wheelguard", "sounds",
-    "i18n", "backup", "updater", "tray", "version", "genshin", "mss", "cv2", "numpy", "PIL",
+    "i18n", "updater", "tray", "version", "genshin", "mss", "cv2", "numpy", "PIL",
     "PIL.Image", "PIL.ImageDraw", "PIL.ImageFilter", "PIL.ImageFont", "tkinter",
 ]
 
