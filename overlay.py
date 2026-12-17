@@ -1290,7 +1290,7 @@ class Overlay:
         self.drawn = None
         self.shared = False
         self.alpha = 100
-        self.language = "tr"
+        self.language = "en"
         i18n.language = lambda: self.language
         self.root = tkinter.Tk()
         self.root.overrideredirect(True)

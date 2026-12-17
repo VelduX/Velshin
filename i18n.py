@@ -11,7 +11,7 @@ import paths
 LANG_DIR = paths.ASSET_DIR / "lang"
 LANGUAGES = ("tr", "en")
 tables = {}
-language = lambda: "tr"  # the server and the overlay each point this at their own setting
+language = lambda: "en"  # the server and the overlay each point this at their own setting
 
 
 def table(code):

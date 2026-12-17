@@ -156,22 +156,26 @@ class TrayApp:
     def _show_menu(self):
         user32 = ctypes.windll.user32
         state = self.get_state() or {}
+        tr_lang = state.get("language", "en") == "tr"
         menu = user32.CreatePopupMenu()
-        user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MAP, "Haritayı Aç")
+        user32.AppendMenuW(menu, MF_STRING, ID_OPEN_MAP, "Haritayı Aç" if tr_lang else "Open Map")
         user32.SetMenuDefaultItem(menu, ID_OPEN_MAP, 0)
-        ov_label = "Oyun İçi Katman: Açık (Kapat)" if state.get("overlay", True) else "Oyun İçi Katman: Kapalı (Aç)"
+        if tr_lang:
+            ov_label = "Oyun İçi Katman: Açık (Kapat)" if state.get("overlay", True) else "Oyun İçi Katman: Kapalı (Aç)"
+        else:
+            ov_label = "In-Game Overlay: On (Turn Off)" if state.get("overlay", True) else "In-Game Overlay: Off (Turn On)"
         user32.AppendMenuW(menu, MF_STRING, ID_TOGGLE_OVERLAY, ov_label)
-        user32.AppendMenuW(menu, MF_STRING, ID_TOGGLE_MENU, "Oyun İçi Ayarlar (9)")
+        user32.AppendMenuW(menu, MF_STRING, ID_TOGGLE_MENU, "Oyun İçi Ayarlar (9)" if tr_lang else "In-Game Settings (9)")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         rel = state.get("release") or {}
         if rel.get("available"):
-            upd_label = f"Güncelle (v{rel.get('latest')})"
+            upd_label = f"Güncelle (v{rel.get('latest')})" if tr_lang else f"Update Now (v{rel.get('latest')})"
         else:
-            upd_label = f"Güncellemeleri Denetle (v{version.VERSION})"
+            upd_label = f"Güncellemeleri Denetle (v{version.VERSION})" if tr_lang else f"Check for Updates (v{version.VERSION})"
         user32.AppendMenuW(menu, MF_STRING, ID_UPDATE, upd_label)
-        user32.AppendMenuW(menu, MF_STRING, ID_RESTART, "Yeniden Başlat")
+        user32.AppendMenuW(menu, MF_STRING, ID_RESTART, "Yeniden Başlat" if tr_lang else "Restart")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "Çıkış")
+        user32.AppendMenuW(menu, MF_STRING, ID_EXIT, "Çıkış" if tr_lang else "Exit")
         pt = wintypes.POINT()
         user32.GetCursorPos(ctypes.byref(pt))
         user32.SetForegroundWindow(self.hwnd)
@@ -234,7 +238,12 @@ class TrayApp:
         data = self._nid(NIF_MESSAGE | NIF_ICON | NIF_TIP, tip=f"VelShin v{version.VERSION}")
         ctypes.windll.shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(data))
         if show_startup_balloon:
-            self.notify(f"VelShin v{version.VERSION}", "Arka planda çalışıyor. Oyun içi ayarlar: 9 · Harita: tepsi ikonuna tıkla.")
+            state = self.get_state() or {}
+            if state.get("language", "en") == "tr":
+                body = "Arka planda çalışıyor. Oyun içi ayarlar: 9 · Harita: tepsi ikonuna tıkla."
+            else:
+                body = "Running in the tray. In-game settings: 9 · Map: click the tray icon."
+            self.notify(f"VelShin v{version.VERSION}", body)
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))

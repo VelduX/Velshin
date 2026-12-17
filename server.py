@@ -99,7 +99,7 @@ DEFAULT_SETTINGS = {
     "openMapOnStart": False,  # opens the companion map window automatically on launch (otherwise stays in system tray)
     "cardSource": "appsample",  # whose photos and words lead on the pin card: "appsample" or "hoyolab"
     "bubbleFace": "UI_AvatarIcon_Paimon",  # who talks in the bubble: a character's icon name
-    "language": "tr",  # of the menus, the bubble and the page: "tr" or "en"
+    "language": "en",  # of the menus, the bubble and the page: "en" or "tr"
     "overlayExtra": [],  # label ids switched on in the page filters beyond chests, oculi and puzzles
     "keyDone": 0x48, "keySkip": 0x4E, "keyBack": 0x4B, "keyOverlay": 0x38, "keyInteract": 0x46,  # H, N, K, 8, F
     "keyCard": 0x36, "keyMenu": 0x39, "keyFollow": 0x37,  # 6, 9, 7: fits 60%/65% keyboards; free in Teyvat
@@ -160,7 +160,7 @@ roam = {"id": None, "until": 0}
 route_pick = {"area": None, "sub": None}  # sub None is the whole region
 teyvat_seen = {"time": 0}  # last minimap lock; Miliastra Wonderland binds N, I, H and K to its own actions
 panel = {"menu": False, "card": None}
-i18n.language = lambda: store["settings"].get("language", "tr")
+i18n.language = lambda: store["settings"].get("language", "en")
 faces = {"list": [{"icon": PAIMON_FACE, "name": "Paimon"}]}  # who can sit in the bubble
 site_links = {"links": None}  # official point id: AppSample marker, for its summary and players' photos
 site_stories = {}
@@ -1492,7 +1492,8 @@ class Handler(SimpleHTTPRequestHandler):
             with lock:
                 return self.send_json(200, route_view())
         if self.path == "/api/position":
-            return self.send_json(200, {**current_position(), "overlay": store["settings"]["overlayOn"], "share": overlay_shared,
+            return self.send_json(200, {**current_position(), "overlay": store["settings"]["overlayOn"],
+                                        "language": store["settings"].get("language", "en"), "share": overlay_shared,
                                         "admin": hotkeys.is_admin(), "started": STARTED, "stale": code_changed(), "notice": current_notice(),
                                         "version": version.VERSION, "release": dict(release_state)})
         if self.path == "/api/update":
