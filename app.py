@@ -18,6 +18,10 @@ import webbrowser
 from ctypes import wintypes
 from pathlib import Path
 
+_SRC_DIR = Path(__file__).resolve().parent / "src"
+if not getattr(sys, "frozen", False) and str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
+
 import paths
 
 ROOT = paths.USER_DIR
@@ -33,7 +37,7 @@ CACHE_FOLDERS = ("Cache", "Code Cache", "GPUCache")
 # parts Edge downloaded before BROWSER_FLAGS stopped it; nothing in the app needs them
 COMPONENT_FOLDERS = ("component_crx_cache", "EdgeOnnxRuntimeDirectML", "WidevineCdm", "Edge Wallet", "Edge Shopping", "Subresource Filter")
 PROFILES = ("app-profile", "mini-profile")
-CODE_FILES = [ASSETS / name for name in ("server.py", "tracker.py", "overlay.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py")]
+CODE_FILES = [paths.SRC_DIR / name for name in ("server.py", "tracker.py", "overlay.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py")]
 
 
 def dispatch_helper():
@@ -167,7 +171,7 @@ def brand_window(hwnd):
     if not hwnd:
         return
     user32 = ctypes.windll.user32
-    ico_path = ASSETS / "app.ico"
+    ico_path = paths.ICON_DIR / "app.ico"
     if ico_path.exists():
         user32.LoadImageW.restype = wintypes.HANDLE
         user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]

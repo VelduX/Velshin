@@ -4,8 +4,10 @@ import sys
 from pathlib import Path
 
 FROZEN = bool(getattr(sys, "frozen", False))
-ASSET_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
-USER_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
+SRC_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+ASSET_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+ICON_DIR = ASSET_DIR / "assets"
+USER_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent.parent
 DATA_DIR = USER_DIR / "data"
 DEBUG = ("--debug" in sys.argv) or (os.environ.get("VELSHIN_DEBUG") == "1")
 
@@ -26,4 +28,4 @@ def spawn_command(mode, *extra):
     script = MODE_SCRIPTS[mode]
     python = Path(sys.executable).with_name("python.exe") if mode == "server" else Path(sys.executable)
     prefix = [str(python), "-X", "utf8"] if mode == "server" else [str(python)]
-    return [*prefix, str(ASSET_DIR / script), *extra]
+    return [*prefix, str(SRC_DIR / script), *extra]

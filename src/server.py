@@ -1112,7 +1112,7 @@ def code_changed():
     """True when the files on disk are newer than this running copy."""
     if paths.FROZEN:
         return False
-    return any(path.stat().st_mtime > STARTED for path in ASSETS.glob("*.py"))
+    return any(path.stat().st_mtime > STARTED for path in paths.SRC_DIR.glob("*.py"))
 
 
 def closest_pin(here):
@@ -1490,7 +1490,7 @@ class Handler(SimpleHTTPRequestHandler):
             except OSError as error:
                 return self.send_json(502, {"error": str(error)})
         if self.path == "/app.ico":
-            ico = ASSETS / "app.ico"
+            ico = paths.ICON_DIR / "app.ico"
             if ico.exists():
                 payload = ico.read_bytes()
                 self.send_response(200)

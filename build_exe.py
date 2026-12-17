@@ -31,9 +31,7 @@ EXCLUDES = [
 ADD_DATA = [
     ("web", "web"),
     ("lang", "lang"),
-    ("paimon.png", "."),
-    ("chest_icon.png", "."),
-    ("app.ico", "."),
+    ("assets", "assets"),
 ]
 
 FRIEND_README = """Velshin - Kurulum ve Kullanım
@@ -72,7 +70,8 @@ def main():
         "--windowed",
         "--name", "Velshin",
         "--distpath", str(STAGE_BASE),
-        "--icon", str(ROOT / "app.ico"),
+        "--paths", str(ROOT / "src"),
+        "--icon", str(ROOT / "assets" / "app.ico"),
     ]
     for src, dst in ADD_DATA:
         cmd += ["--add-data", f"{ROOT / src};{dst}"]

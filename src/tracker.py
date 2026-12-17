@@ -875,7 +875,7 @@ class Locator:
         self.layer = None  # None on Teyvat's surface
         self.layer_candidate = None
         self.scan = None  # a scan of every layer in progress: {"next": index, "results": [...]}
-        self.hud = HudCheck(paths.ASSET_DIR / "paimon.png")
+        self.hud = HudCheck(paths.ICON_DIR / "paimon.png")
         self.in_play = True
         self.covered = []  # (x, y, radius) on the capture, where the overlay drew over the map
         self.position = None
@@ -1645,7 +1645,7 @@ class Tracker:
                  open_oculi=lambda: []):
         self.drawn_pins = drawn_pins  # map positions of what the overlay shows to screen capture
         self.map_hidden = map_hidden  # something of ours covers the opened map, such as the video player
-        self.prompt = ChestPrompt(paths.ASSET_DIR / "chest_icon.png")
+        self.prompt = ChestPrompt(paths.ICON_DIR / "chest_icon.png")
         self.oculus_prompt = OculusPrompt(Path(mosaic_path).parent)
         self.prompt_time = 0
         self.near_chest = near_chest

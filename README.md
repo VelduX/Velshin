@@ -88,8 +88,8 @@ Requirements: **Windows 10/11**, **Python 3.11+**.
 
 ```bash
 python -m pip install -r requirements.txt
-python sync_map.py
-python build_mosaic.py
+python src/sync_map.py
+python src/build_mosaic.py
 start.bat
 ```
 

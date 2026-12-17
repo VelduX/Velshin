@@ -230,7 +230,7 @@ class TrayApp:
         wc = WNDCLASSW(0, self.proc, 0, 0, hinst, None, None, None, None, TRAY_CLASS)
         user32.RegisterClassW(ctypes.byref(wc))
         self.hwnd = user32.CreateWindowExW(0, TRAY_CLASS, TRAY_TITLE, 0, 0, 0, 0, 0, None, None, hinst, None)
-        ico_path = paths.ASSET_DIR / "app.ico"
+        ico_path = paths.ICON_DIR / "app.ico"
         if ico_path.exists():
             self.icon = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 0, 0, LR_LOADFROMFILE | LR_DEFAULTSIZE)
         if not self.icon:
