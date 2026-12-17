@@ -25,7 +25,7 @@
 
 > [!NOTE]
 > ### Safety & Transparency
-> VelShin **does not read game memory**, **does not inject DLLs**, **does not modify game files**, and **does not sniff network packets**. It works purely through OpenCV screen capture matching of the minimap and opened world map, rendering transparent Win32 layered windows on top of the game. Even so, it is a third-party companion tool — use at your own discretion.
+> VelShin **does not read game memory**, **does not inject DLLs**, **does not modify game files**, and **does not sniff network packets**. It works purely through OpenCV screen capture matching of the minimap and opened world map, rendering transparent Win32 layered windows on top of the game. Even so, it is a third-party companion tool. Use at your own discretion.
 
 ### Screenshots
 
@@ -45,7 +45,7 @@
 - **Smart Exploration Route Planner:** Teleport-aware 2-opt / Or-opt route optimization with a dotted minimap guide trail and live distance/direction bubble.
 - **Community Photo Cards & Video Guides:** Pulls pin notes, photos, and embedded YouTube guides from AppSample and HoYoLAB directly inside the overlay without stealing game focus.
 - **System Tray, Alt-Tab Auto-Hide & Auto-Updater:** Runs cleanly in the Windows System Tray, hides all in-game overlays immediately when you Alt-Tab out, and checks GitHub Releases for one-click updates while preserving your `progress.json` and `data/`.
-- **Bilingual UI:** Full English and Turkish interface (switchable anytime in Settings).
+- **Language Options:** Full English and Turkish language support, other languages will be added.
 
 ### Quick Start (Recommended — Portable EXE)
 
