@@ -17,7 +17,6 @@ from math import dist
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import backup
 import hotkeys
 import paths
 import route
@@ -211,29 +210,6 @@ def backup_progress(reason=None):
     daily = sorted(BACKUP_DIR.glob("progress-????-??-??.json"))
     for old in daily[:-BACKUP_DAYS]:
         old.unlink(missing_ok=True)
-
-
-def keep_backups():
-    """Optional external-drive and GitHub backup for developer setups; portable EXE and normal runs keep
-    automatic daily backups in data/backups/."""
-    if paths.FROZEN or os.environ.get("VELSHIN_GIT_BACKUP") != "1":
-        return
-    backup.mirror_program(ROOT)
-    mirrored = pushed = None
-    next_push = 0
-    while True:
-        with lock:
-            rev = store["rev"]
-        if rev != mirrored and PROGRESS_FILE.exists():
-            reached = backup.mirror_progress(ROOT, PROGRESS_FILE)
-            backup_state.update(folders=reached, time=time.time())
-            mirrored = rev
-        if rev != pushed and time.time() >= next_push and PROGRESS_FILE.exists():
-            next_push = time.time() + BACKUP_PUSH_SECONDS
-            if backup.push_marks(ROOT, PROGRESS_FILE):  # a failure (no internet) is tried again next time
-                pushed = rev
-                backup_state.update(github=time.time())
-        time.sleep(BACKUP_MIRROR_SECONDS)
 
 
 def list_backups():
@@ -1709,7 +1685,6 @@ def main():
     threading.Thread(target=refresh_map_data, daemon=True).start()
     threading.Thread(target=load_site_links, daemon=True).start()
     threading.Thread(target=load_faces, daemon=True).start()
-    threading.Thread(target=keep_backups, daemon=True).start()
     threading.Thread(target=keep_updated, daemon=True).start()
     if tracker:
         position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png",

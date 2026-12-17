@@ -1,12 +1,12 @@
 ---
-name: Feature Request / Özellik Önerisi
-about: Suggest a feature or improvement for VelShin / VelShin için yeni özellik veya iyileştirme öner
+name: Feature Request
+about: Suggest a new feature or improvement for VelShin
 title: "[Feature] "
 labels: enhancement
 ---
 
-### Feature Description (Önerilen Özellik)
+### Feature Description
 <!-- What would you like to see added or improved? -->
 
-### Why Is It Useful? (Hangi Sorunu Çözer?)
+### Why Is It Useful?
 <!-- How would this help players? -->

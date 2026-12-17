@@ -377,7 +377,7 @@ async function saveNow() {
   } catch {
     add.forEach((id) => state.pendingRemove.has(id) || state.pendingAdd.add(id));
     remove.forEach((id) => state.pendingAdd.has(id) || state.pendingRemove.add(id));
-    showServerError(t("İşaretler kaydedilemedi. Sunucuyu baslat.bat ile yeniden aç."));
+    showServerError(t("İşaretler kaydedilemedi. Sunucuyu start.bat ile yeniden aç."));
   }
 }
 

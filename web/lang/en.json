@@ -124,7 +124,7 @@
   "Canlı konum": "Live location",
   "Paneli kapat (P)": "Close panel (P)",
   "Paneli aç (P)": "Open panel (P)",
-  "İşaretler kaydedilemedi. Sunucuyu baslat.bat ile yeniden aç.": "Couldn't save your marks. Restart the server with baslat.bat.",
+  "İşaretler kaydedilemedi. Sunucuyu start.bat ile yeniden aç.": "Couldn't save your marks. Restart the server with start.bat.",
   "Sunucuya ulaşılamıyor.": "Can't reach the server.",
   "İşareti kaldır": "Unmark",
   "Topladım": "Collected it",
