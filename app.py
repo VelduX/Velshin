@@ -131,13 +131,15 @@ def start_server():
         extra.append("--debug")
     if paths.FROZEN:
         exe = sys.executable
-        arguments = " ".join(["--server", *extra])
+        arguments = subprocess.list2cmdline(["--server", *extra])
+        cmd = [exe, "--server", *extra]
     else:
         exe = str(Path(sys.executable).with_name("python.exe"))
-        arguments = " ".join(["-X", "utf8", str(ASSETS / "server.py"), *extra])
+        server_script = str(paths.SRC_DIR / "server.py")
+        arguments = subprocess.list2cmdline(["-X", "utf8", server_script, *extra])
+        cmd = [exe, "-X", "utf8", server_script, *extra]
     result = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, arguments, str(ROOT), SW_HIDE)
     if result <= 32:  # refused: run anyway, tracking still works without the keys
-        cmd = [exe, "--server", *extra] if paths.FROZEN else [exe, "-X", "utf8", str(ASSETS / "server.py"), *extra]
         subprocess.Popen(cmd, cwd=ROOT, creationflags=CREATE_NO_WINDOW)
 
 
