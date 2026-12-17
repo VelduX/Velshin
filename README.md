@@ -11,7 +11,11 @@
 [![Zero Injection](https://img.shields.io/badge/Method-Zero%20Injection%20(OpenCV)-4c956c?style=flat-square)](#safety--transparency)
 [![License](https://img.shields.io/badge/License-MIT-3d4859?style=flat-square)](LICENSE)
 
-[🇬🇧 English](#-english) · [🇹🇷 Türkçe](#-türkçe) · [⬇️ Download](https://github.com/VelduX/Velshin/releases/latest) · [💬 Feedback & Issues](https://github.com/VelduX/Velshin/issues)
+[🇬🇧 English](#-english) · [🇹🇷 Türkçe](#-türkçe) · [🖼️ Screenshots](#screenshots) · [⬇️ Download](https://github.com/VelduX/Velshin/releases/latest) · [💬 Feedback & Issues](https://github.com/VelduX/Velshin/issues)
+
+<br>
+
+![VelShin In-Game Overlay](docs/screenshots/hero-overlay.jpg)
 
 </div>
 
@@ -22,6 +26,16 @@
 > [!NOTE]
 > ### Safety & Transparency
 > VelShin **does not read game memory**, **does not inject DLLs**, **does not modify game files**, and **does not sniff network packets**. It works purely through OpenCV screen capture matching of the minimap and opened world map, rendering transparent Win32 layered windows on top of the game. Even so, it is a third-party companion tool — use at your own discretion.
+
+### Screenshots
+
+| World Map (`M`) Overlay & Filters | Minimap Pins, Guide Bubble & Photo Cards |
+| :---: | :---: |
+| ![World Map Overlay & Filters](docs/screenshots/world-map-filters.jpg) | ![Minimap & Guide Card](docs/screenshots/minimap-card.jpg) |
+
+| In-Game Settings Menu (`9`) | Companion Interactive Map & Filters |
+| :---: | :---: |
+| ![In-Game Settings](docs/screenshots/ingame-settings.jpg) | ![Companion Interactive Map](docs/screenshots/companion-map.jpg) |
 
 ### Key Features
 
