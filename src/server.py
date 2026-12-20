@@ -1752,6 +1752,27 @@ def ensure_initial_data():
         build_mosaic.main(include_layers=False)
 
 
+def on_uid_detected(uid):
+    """Stores an auto-detected bottom-right Genshin UID once and prefetches Enka/Akasha builds in the background."""
+    clean = "".join(ch for ch in str(uid or "") if ch.isdigit())
+    if len(clean) < 9 or len(clean) > 10:
+        return
+    with lock:
+        if str(store["settings"].get("akashaUid") or "").strip():
+            return
+        store["settings"]["akashaUid"] = clean
+    save_progress()
+
+    def prefetch():
+        try:
+            data = akasha.fetch_builds(clean, force=False)
+            optimizer.import_from_enka(data)
+        except Exception:
+            pass
+
+    threading.Thread(target=prefetch, daemon=True).start()
+
+
 def main():
     global position_tracker
     ensure_initial_data()
@@ -1775,7 +1796,9 @@ def main():
         position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png",
                                            overlay_pins, near_chest, video_open, near_oculus, on_oculus_seen, open_oculi,
                                            artifact_on=lambda: bool(store["settings"].get("overlayArtifact", True)),
-                                           on_fast_capture=lambda: play("ok"))
+                                           on_fast_capture=lambda: play("ok"),
+                                           uid_needed=lambda: not str(store["settings"].get("akashaUid") or "").strip(),
+                                           on_uid_detected=on_uid_detected)
         position_tracker.start()
         subprocess.Popen(paths.spawn_command("overlay", f"{url}api/overlay"))
         hotkeys.watch_keys(key_bindings, tracker.game_has_focus, on_hotkey)

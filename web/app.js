@@ -703,6 +703,15 @@ function setTab(name) {
   if (stage) stage.hidden = !isBuilds;
   const toolbar = document.querySelector(".toolbar");
   if (toolbar) toolbar.hidden = isBuilds;
+  if (isBuilds && !state.settings.akashaUid) {
+    fetch("/api/settings").then((r) => r.json()).then((s) => {
+      if (s?.akashaUid) {
+        state.settings.akashaUid = s.akashaUid;
+        if ($("akashaUid")) $("akashaUid").value = s.akashaUid;
+        if (!state.akasha) loadAkasha(false);
+      }
+    }).catch(() => {});
+  }
   if (isBuilds && !state.akasha && state.settings.akashaUid) loadAkasha(false);
   else if (isBuilds) renderBuilds();
   if (isBuilds) loadInventory();

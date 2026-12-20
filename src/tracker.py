@@ -2053,7 +2053,8 @@ def minimap_region(client):
 class Tracker:
     def __init__(self, mosaic_path, debug_path=None, drawn_pins=lambda: [], near_chest=lambda: False,
                  map_hidden=lambda: False, near_oculus=lambda: None, on_oculus_seen=lambda label_id, point_id=None: None,
-                 open_oculi=lambda: [], artifact_on=lambda: False, on_fast_capture=None):
+                 open_oculi=lambda: [], artifact_on=lambda: False, on_fast_capture=None,
+                 uid_needed=lambda: False, on_uid_detected=lambda uid: None):
         self.drawn_pins = drawn_pins  # map positions of what the overlay shows to screen capture
         self.map_hidden = map_hidden  # something of ours covers the opened map, such as the video player
         self.prompt = ChestPrompt(paths.ICON_DIR / "chest_icon.png")
@@ -2065,6 +2066,9 @@ class Tracker:
         self.open_oculi = open_oculi
         self.artifact_on = artifact_on
         self.on_fast_capture = on_fast_capture
+        self.uid_needed = uid_needed
+        self.on_uid_detected = on_uid_detected
+        self.last_uid_scan = 0.0
         self.artifact_scanner = None
         self.last_art_scan = 0.0
         self.last_artifact = None
@@ -2291,6 +2295,16 @@ class Tracker:
         if is_covered(window, region):
             return self.update(status="hidden", focused=False)
         captured = time.time()
+        if focused and self.uid_needed() and (captured - self.last_uid_scan) >= 2.5:
+            self.last_uid_scan = captured
+            sc = self._ensure_scanner()
+            if sc:
+                try:
+                    found_uid = sc.detect_uid_watermark(screen, client)
+                    if found_uid:
+                        self.on_uid_detected(found_uid)
+                except Exception:
+                    pass
         shot = np.array(screen.grab(region))[:, :, :3]
         locator.covered = self.covered_spots(locator, shot.shape[0])
         position, score = locator.locate(shot)

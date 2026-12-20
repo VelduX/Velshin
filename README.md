@@ -2,7 +2,7 @@
 
 # Velshin
 
-**Real-time computer-vision in-game map overlay, live position tracker & exploration route planner for Genshin Impact.**
+**Real-time computer-vision in-game map overlay, Akasha build analyzer, 1-click artifact optimizer & exploration route planner for Genshin Impact.**
 
 [![Latest Release](https://img.shields.io/github/v/release/VelduX/Velshin?include_prereleases&style=flat-square&color=d3bc8e&label=Release)](https://github.com/VelduX/Velshin/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-3d4859?style=flat-square)](https://github.com/VelduX/Velshin/releases)
@@ -36,8 +36,10 @@
 
 ## Key Features
 
-- **Live Position Tracking (Surface, Underground & Separate Maps):** Grayscale and Scharr edge matching, fast FFT global re-acquisition, and map-border protection covering Teyvat's surface, city zoom ramps, 300+ underground layers, deserts, and separate maps (Enkanomiya, The Chasm, Sea of Bygone Eras, Ancient Sacred Mountain, etc.).
+- **55 Hz Hybrid Position Tracking (Surface, Underground & Separate Maps):** Camera view-cone de-blending, keyframe-anchored `phaseCorrelate` smoothing, RootSIFT + FLANN KD-Tree instant global relocation, and 8-direction map-border protection covering Teyvat's surface, city zoom ramps, 300+ underground layers, deserts, and separate maps (Enkanomiya, The Chasm, Sea of Bygone Eras, Ancient Sacred Mountain, etc.).
 - **In-Game Minimap & World Map (`M`) Overlay:** Per-pixel circular-feathered minimap overlay via Win32 `UpdateLayeredWindow`, plus SIFT and Optical Flow world map pins with smart clustering, an interactive category filter panel (without map-zoom conflicts), and left/right click actions.
+- **Builds, Akasha Top % & 1-Click Team-Buff Optimizer:** Automatically detects your Genshin UID from the screen watermark (or enter it manually), fetches live Enka.Network and Akasha.cv leaderboard rankings, compares weapons and main stats, and runs a vectorized 1-click Build Optimizer across your entire artifact pool (Enka + HoYoLAB + GOOD JSON + 15-second passive Fast Bag Scan) with selectable team buffs (Bennett, Furina, Kazuha, Xilonen, Zhongli, Chevreuse, Nahida).
+- **100% Passive Live In-Game Artifact RV%/CV Overlay:** Uses Windows' built-in WinRT OCR (zero memory access, zero synthetic input) to display real-time Akasha Roll Value (RV%), Crit Value (CV), +20 potential, side-by-side Compare deltas, and best-matching character upgrades while browsing your Bag (`B`) or Character Artifact Switch screen.
 - **Auto Chest & Oculus Detection:** Detects chest interaction prompts and uses dual-signal oculus detection (left-side *"Obtained"* pickup toast icon plus minimap white star disappearance verification).
 - **Smart Exploration Route Planner:** Teleport-aware 2-opt / Or-opt route optimization with a dotted minimap guide trail and live distance/direction bubble.
 - **Community Photo Cards & Video Guides:** Pulls pin notes, photos, and embedded YouTube guides from AppSample and HoYoLAB directly inside the overlay without stealing game focus.

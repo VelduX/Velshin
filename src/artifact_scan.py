@@ -103,6 +103,39 @@ _STAT_PATTERNS = [
 _NUM_RE = re.compile(r"[+]?\s*(%?)\s*(\d+(?:[.,]\d+)?)\s*(%?)")
 _LVL_RE = re.compile(r"^\s*\+\s*(\d{1,2})\b")
 _PCT_FIX_RE = re.compile(r"(?:[0oO°]\s*/\s*[0oO])")
+_UID_LABEL_RE = re.compile(r"U\s*[I1l|]\s*D\s*[:;.\-]?\s*([0-9OoIl|SB]{9,10})", re.I)
+_UID_BARE_RE = re.compile(r"\b([1256789]\d{8,9})\b")
+
+
+def parse_uid_lines(lines):
+    """Extracts a valid 9-10 digit Genshin Impact UID from bottom-right watermark OCR lines."""
+    def _clean_digits(raw):
+        d = (raw.replace("O", "0").replace("o", "0").replace("I", "1")
+             .replace("l", "1").replace("|", "1").replace("S", "5").replace("B", "8"))
+        d = re.sub(r"\D", "", d)
+        if len(d) == 9 and d[0] in "1256789":
+            return d
+        if len(d) == 10 and (d.startswith("18") or d[0] in "12"):
+            return d
+        return None
+
+    for raw in lines or []:
+        t = _norm_ocr(raw)
+        if not t:
+            continue
+        m = _UID_LABEL_RE.search(t)
+        if m:
+            uid = _clean_digits(m.group(1))
+            if uid:
+                return uid
+    for raw in lines or []:
+        t = _norm_ocr(raw)
+        m = _UID_BARE_RE.search(t)
+        if m:
+            uid = _clean_digits(m.group(1))
+            if uid:
+                return uid
+    return None
 
 # Multilingual (EN + TR) slot & elemental main-stat patterns for full Fast Bag Scan capture
 _SLOT_PATTERNS = [
@@ -488,6 +521,41 @@ class ArtifactScanner:
         self._fast_dirty = 0
         self._fast_prev_digest = None
         self._fast_seen_digests = []
+        self._uid_candidate = None
+        self._uid_hits = 0
+
+    def detect_uid_watermark(self, screen, client):
+        """100% passive OCR of Genshin's bottom-right 'UID: XXXXXXXXX' watermark (requires 2 matching hits)."""
+        left, top, width, height = client
+        if width < 640 or height < 360:
+            return None
+        reg = {
+            "left": left + int(width * 0.79),
+            "top": top + int(height * 0.93),
+            "width": int(width * 0.205),
+            "height": int(height * 0.068),
+        }
+        if reg["width"] < 80 or reg["height"] < 16:
+            return None
+        shot = np.array(screen.grab(reg))[:, :, :3]
+        gray = cv2.cvtColor(shot, cv2.COLOR_BGR2GRAY)
+        # Pass 1: inverted grayscale (crisp dark text on light background)
+        inv = cv2.resize(255 - gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        uid = parse_uid_lines(self.ocr.recognize(inv))
+        if not uid:
+            # Pass 2: isolate bright white watermark pixels (handles bright snow/desert backgrounds)
+            b, g, r = cv2.split(shot)
+            mask = np.where((r > 175) & (g > 175) & (b > 175), 0, 255).astype(np.uint8)
+            up = cv2.resize(mask, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            uid = parse_uid_lines(self.ocr.recognize(up))
+        if not uid:
+            return None
+        if uid == self._uid_candidate:
+            self._uid_hits += 1
+        else:
+            self._uid_candidate = uid
+            self._uid_hits = 1
+        return uid if self._uid_hits >= 2 else None
 
     def start_fast_scan(self):
         self.fast_active = True
