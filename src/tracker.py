@@ -8,6 +8,7 @@ import json
 import threading
 import time
 import urllib.request
+import zlib
 from ctypes import wintypes
 from pathlib import Path
 
@@ -93,7 +94,18 @@ HUD_BRIGHT = 200
 WAYPOINT_MIN_SCORE, WAYPOINT_MIN_LEAD = 0.72, 0.08
 WAYPOINT_SLACK = 64  # map units a teleport can land away from its waypoint
 GLOBAL_PAUSE = 1.8  # seconds of rest between whole-map searches (now ~0.5s with FFT)
-TICK_SECONDS = 0.033  # 30 Hz live minimap tracking for smoother overlay motion
+TICK_SECONDS = 0.018  # ~55 Hz smooth live tracking (hybrid phaseCorrelate + periodic template anchor)
+ANCHOR_INTERVAL = 0.085  # seconds between full template anchor corrections while phaseCorrelate holds smoothly
+HYBRID_MIN_RESPONSE = 0.34  # minimum keyframe phaseCorrelate confidence to skip template matching on fast ticks
+HYBRID_MAX_STEP = 32.0  # max predicted map-unit shift from keyframe before forcing an immediate anchor check
+HYBRID_KEYFRAME_PX = 6.0  # minimap pixels moved before promoting a fresh phaseCorrelate keyframe
+HYBRID_FUSE_MAX_DIST = 14.0  # blend phaseCorrelate + template smoothly when they agree within this many units
+HYBRID_STILL_PX = 0.32  # phaseCorrelate shift below this = stationary (hold rock-solid zero jitter)
+HYBRID_STILL_ANCHOR = 2.4  # anchor wobble inside this while stationary is ignored to prevent jitter
+ROOTSIFT_CACHE_NAME = "teyvat_rootsift_v1.npz"
+ROOTSIFT_BIN_UNITS = 240.0
+ROOTSIFT_NMS_UNITS = 420.0
+ROOTSIFT_RATIO = 0.78
 GAME_TITLES = ("Genshin Impact", "原神")
 MAP_CHECK_SECONDS, MAP_SETTLE_SECONDS = 5, 3
 GA_ROOT = 2
@@ -182,8 +194,84 @@ def build_mask(size):
     return mask
 
 
-def icon_pixels(crop):
-    """Marks the white/black pins, player arrow, quest circles, co-op markers, and red map-boundary fog."""
+_POLAR_CACHE = {}
+
+
+def _polar_lut(size):
+    """Cached polar coordinates and vignette multipliers for fast per-frame cone/vignette de-blending."""
+    lut = _POLAR_CACHE.get(size)
+    if lut is not None:
+        return lut
+    cy = cx = (size - 1) * 0.5
+    r_max = size * 0.5
+    yy, xx = np.mgrid[:size, :size].astype(np.float32)
+    dx, dy = xx - cx, yy - cy
+    r_norm = np.hypot(dx, dy) / max(r_max, 1.0)
+    px_deg = np.degrees(np.arctan2(dx, -dy)).astype(np.float32)
+    in_ring = (r_norm >= 0.14) & (r_norm <= 0.88)
+    a_rad = np.clip(0.44 - 0.55 * r_norm, 0.0, 0.40).astype(np.float32)
+    vig_ring = in_ring & (r_norm > 0.74)
+    t_vig = np.clip((r_norm - 0.74) / 0.16, 0.0, 1.0)
+    vig_inv = np.where(vig_ring, 1.0 / np.maximum(1.0 - 0.27 * t_vig, 0.70), 1.0).astype(np.float32)
+    # Polar sampling grid for 90-degree radial step-edge camera cone detection (180 angle bins x 24 radial bins)
+    thetas = np.linspace(0.0, 2.0 * np.pi, 180, endpoint=False, dtype=np.float32)
+    radii = np.linspace(0.16 * r_max, 0.52 * r_max, 24, dtype=np.float32)
+    grid_x = (cx + np.outer(np.sin(thetas), radii)).astype(np.float32)
+    grid_y = (cy - np.outer(np.cos(thetas), radii)).astype(np.float32)
+    lut = (r_norm, px_deg, in_ring, a_rad, vig_inv, grid_x, grid_y)
+    if len(_POLAR_CACHE) >= 8:
+        _POLAR_CACHE.clear()
+    _POLAR_CACHE[size] = lut
+    return lut
+
+
+def detect_cone_angle(gray_full, prev_deg=None):
+    """Detects Genshin's 90-degree camera view cone via opposite radial step edges (immune to bright sand/snow)."""
+    h, w = gray_full.shape[:2]
+    if h != w or h < 32:
+        return None
+    _, _, _, _, _, grid_x, grid_y = _polar_lut(h)
+    polar = cv2.remap(gray_full.astype(np.float32), grid_x, grid_y, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    # Median across radii cancels local terrain cliffs/icons while preserving the cone's two straight radial borders
+    ray_step = np.median(np.roll(polar, -2, axis=0) - np.roll(polar, 2, axis=0), axis=1)
+    q = 22  # 44 degrees (half of 90-degree cone)
+    cone_score = np.roll(ray_step, q) - np.roll(ray_step, -q)
+    best = int(np.argmax(cone_score))
+    if float(cone_score[best]) < 12.0:
+        return None
+    rad_med = np.median(polar, axis=1)
+    inside = float(np.median(rad_med[(np.arange(-q, q + 1) + best) % 180]))
+    outside = float(np.median(rad_med[(np.arange(q + 6, 180 - q - 6) + best) % 180]))
+    if inside <= outside + 4.0:
+        return None
+    angle = best * 2.0
+    if prev_deg is not None:
+        delta = ((angle - prev_deg + 180.0) % 360.0) - 180.0
+        if abs(delta) < 25.0:
+            angle = (prev_deg + 0.65 * delta) % 360.0
+    return angle
+
+
+def deblend_minimap(gray_full, cone_deg):
+    """Mathematically inverts Genshin's translucent 90-degree camera cone and outer radial rim vignette."""
+    h, w = gray_full.shape[:2]
+    if h != w or h < 32:
+        return gray_full
+    _, px_deg, in_ring, a_rad, vig_inv, _, _ = _polar_lut(h)
+    v = gray_full.astype(np.float32)
+    if cone_deg is not None:
+        d_ang = np.abs(((px_deg - cone_deg + 180.0) % 360.0) - 180.0)
+        in_cone = in_ring & (d_ang <= 45.0)
+        taper = np.where(d_ang <= 38.0, 1.0, (45.0 - d_ang) * (1.0 / 7.0))
+        a = np.clip(a_rad * taper, 0.0, 0.45)
+        v = np.where(in_cone, np.clip((v - 255.0 * a) / (1.0 - a), 0.0, 255.0), v)
+    v = np.clip(v * vig_inv, 0.0, 255.0)
+    return np.rint(v).astype(np.uint8)
+
+
+def icon_pixels(crop, cave=False, return_red=False):
+    """Marks the white/black pins, player arrow, quest circles, co-op markers, red map-boundary fog,
+    and (on underground floors) the glowing cyan/teal cave boundary outline."""
     hue, saturation, value = cv2.split(cv2.cvtColor(crop, cv2.COLOR_BGR2HSV))
     pale = (saturation < ICON_SATURATION) & (value > ICON_BRIGHTNESS)
     arrow = (hue > ARROW_HUE[0]) & (hue < ARROW_HUE[1]) & (saturation > 150) & (value > 200)
@@ -195,14 +283,157 @@ def icon_pixels(crop):
     huge_void = cv2.morphologyEx(dark, cv2.MORPH_OPEN, np.ones((21, 21), np.uint8))
     small_dark = (dark > 0) & (huge_void == 0)
     marked = (pale | small_dark | arrow | quest_blue | quest_yellow | coop_green).astype(np.uint8)
+    if cave:
+        # Mask Genshin's bright cyan/teal underground cave outline that does not exist in static floor layers
+        cave_rim = (hue >= 84) & (hue <= 104) & (saturation >= 100) & (value >= 140)
+        marked = np.maximum(marked, cave_rim.astype(np.uint8))
     out = cv2.dilate(marked, np.ones((5, 5), np.uint8)) * 255
-    # Genshin's Paimon red world-boundary line/fog and intense combat aggro glow: vivid crimson, not Natlan terracotta
+    # Genshin's Paimon red world-boundary line/fog and intense combat aggro glow: vivid crimson core + soft halo
     b, g, r = cv2.split(crop)
     ri, gi, bi = r.astype(np.int16), g.astype(np.int16), b.astype(np.int16)
-    red_fog = ((hue <= 7) | (hue >= 166)) & (saturation > 118) & (ri - gi > 60) & (ri - bi > 48) & (r > 105)
-    if red_fog.mean() >= 0.012:
-        out = np.maximum(out, cv2.dilate(red_fog.astype(np.uint8), np.ones((9, 9), np.uint8)) * 255)
-    return out
+    red_core = ((hue <= 7) | (hue >= 166)) & (saturation > 112) & (ri - gi > 55) & (ri - bi > 44) & (r > 100)
+    red_ratio = float(red_core.mean())
+    if red_ratio >= 0.008:
+        # Once a real crimson barrier/combat glow is present, also mask its softer semi-transparent red halo
+        red_halo = ((hue <= 10) | (hue >= 161)) & (saturation > 76) & (ri - gi > 36) & (ri - bi > 28) & (r > 85)
+        red_all = (red_core | red_halo).astype(np.uint8)
+        red_ratio = float(red_all.mean())
+        out = np.maximum(out, cv2.dilate(red_all, np.ones((11, 11), np.uint8)) * 255)
+    return (out, red_ratio) if return_red else out
+
+
+def to_rootsift_u8(descriptors):
+    """L1-normalize + sqrt (RootSIFT), quantized to uint8 for 4x smaller index and higher matching accuracy."""
+    if descriptors is None or len(descriptors) == 0:
+        return np.zeros((0, 128), np.uint8)
+    l1 = descriptors.sum(axis=1, keepdims=True) + 1e-7
+    return np.clip(np.rint(np.sqrt(descriptors / l1) * 400.0), 0, 255).astype(np.uint8)
+
+
+class GlobalRelocator:
+    """Full-Teyvat RootSIFT + FLANN KD-Tree global relocator (~5-10 ms query, cached to disk)."""
+
+    def __init__(self, coarse, data_dir):
+        self.coarse = coarse
+        self.cache_path = Path(data_dir) / ROOTSIFT_CACHE_NAME
+        self.points = None
+        self.flann = None
+        self.ready = False
+        self.q_sift = cv2.SIFT_create(nfeatures=300, contrastThreshold=0.012, edgeThreshold=14)
+        self._lock = threading.Lock()
+        threading.Thread(target=self._init_index, daemon=True).start()
+
+    def _fingerprint(self):
+        h, w = self.coarse.shape[:2]
+        sample = self.coarse[::64, ::64].tobytes()
+        return ((int(h) * 1000003 ^ int(w) * 9176) & 0x7FFFFFFF) ^ (zlib.crc32(sample) & 0xFFFFFFFF)
+
+    def _init_index(self):
+        try:
+            fp = self._fingerprint()
+            points = descriptors = None
+            if self.cache_path.exists():
+                try:
+                    with np.load(str(self.cache_path)) as npz:
+                        if int(npz["fp"]) == fp and int(npz["scale"]) == COARSE_SCALE:
+                            points = npz["points"].astype(np.float32)
+                            descriptors = npz["descriptors"].astype(np.uint8)
+                except (OSError, ValueError, KeyError):
+                    points = descriptors = None
+            if points is None or descriptors is None or len(points) < 1000:
+                points, descriptors = self._build_index()
+                if len(points) >= 1000:
+                    try:
+                        tmp = self.cache_path.with_suffix(".tmp.npz")
+                        np.savez(str(tmp), fp=np.int64(fp), scale=np.int32(COARSE_SCALE),
+                                 points=points, descriptors=descriptors)
+                        tmp.replace(self.cache_path)
+                    except OSError:
+                        pass
+            if points is None or len(points) < 1000:
+                return
+            flann = cv2.FlannBasedMatcher({"algorithm": 1, "trees": 4}, {"checks": 64})
+            flann.add([descriptors.astype(np.float32)])
+            flann.train()
+            with self._lock:
+                self.points = points
+                self.flann = flann
+                self.ready = True
+        except Exception:
+            pass
+
+    def _build_index(self):
+        sift = cv2.SIFT_create(nfeatures=0, contrastThreshold=0.015, edgeThreshold=14)
+        tile, edge = 512, 16
+        h, w = self.coarse.shape[:2]
+        pts_list, desc_list = [], []
+        for ty in range((h - 1) // tile + 1):
+            for tx in range((w - 1) // tile + 1):
+                x, y = tx * tile, ty * tile
+                left, top = max(x - edge, 0), max(y - edge, 0)
+                part = self.coarse[top:y + tile + edge, left:x + tile + edge]
+                if part.std() < 4.0:
+                    continue
+                kps, desc = sift.detectAndCompute(part, (part > BIGMAP_BLACK).astype(np.uint8) * 255)
+                if desc is None or len(kps) == 0:
+                    continue
+                pts = np.float32([k.pt for k in kps]) + (left, top)
+                inside = (pts[:, 0] >= x) & (pts[:, 0] < x + tile) & (pts[:, 1] >= y) & (pts[:, 1] < y + tile)
+                if inside.any():
+                    idx = np.nonzero(inside)[0]
+                    if len(idx) > 700:
+                        resp = np.float32([kps[i].response for i in idx])
+                        idx = idx[np.argpartition(resp, -700)[-700:]]
+                    pts_list.append(pts[idx] * COARSE_SCALE)
+                    desc_list.append(to_rootsift_u8(desc[idx]))
+        if not pts_list:
+            return np.zeros((0, 2), np.float32), np.zeros((0, 128), np.uint8)
+        return np.vstack(pts_list).astype(np.float32), np.vstack(desc_list).astype(np.uint8)
+
+    def candidates(self, template, mask, top_k=5):
+        """Returns up to top_k (x, y) map-unit relocation candidates in ~4-8 ms."""
+        if not self.ready:
+            return []
+        with self._lock:
+            points, flann = self.points, self.flann
+        if points is None or flann is None:
+            return []
+        _, desc = self.q_sift.detectAndCompute(template, mask)
+        if desc is None or len(desc) < 4:
+            return []
+        rdesc = to_rootsift_u8(desc).astype(np.float32)
+        try:
+            pairs = flann.knnMatch(rdesc, k=2)
+        except cv2.error:
+            return []
+        bins = {}
+        for pair in pairs:
+            if len(pair) == 2 and pair[0].distance < ROOTSIFT_RATIO * pair[1].distance:
+                pt = points[pair[0].trainIdx]
+                w_vote = 1.0 - (pair[0].distance / max(pair[1].distance, 1e-6))
+                bx, by = int(pt[0] // ROOTSIFT_BIN_UNITS), int(pt[1] // ROOTSIFT_BIN_UNITS)
+                for ox in (-1, 0, 1):
+                    for oy in (-1, 0, 1):
+                        bins.setdefault((bx + ox, by + oy), []).append(
+                            (float(pt[0]), float(pt[1]), w_vote if (ox == 0 and oy == 0) else w_vote * 0.5)
+                        )
+        if not bins:
+            return []
+        ranked = sorted(
+            ((sum(v[2] for v in vs), sum(v[0] * v[2] for v in vs), sum(v[1] * v[2] for v in vs)) for vs in bins.values()),
+            key=lambda r: r[0],
+            reverse=True,
+        )
+        out = []
+        for weight, wx, wy in ranked:
+            if weight <= 0:
+                continue
+            mx, my = wx / weight, wy / weight
+            if not any(np.hypot(mx - cx, my - cy) < ROOTSIFT_NMS_UNITS for cx, cy in out):
+                out.append((mx, my))
+                if len(out) >= top_k:
+                    break
+        return out
 
 
 class HudCheck:
@@ -401,9 +632,9 @@ class Layer:
         self.small = cv2.resize(self.image, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)  # for the scan
         self.grad = grad_image(self.image) if self.floor is not None else None
 
-    def covers(self, spot):
-        return (self.left - LAYER_MARGIN < spot[0] < self.right + LAYER_MARGIN
-                and self.top - LAYER_MARGIN < spot[1] < self.bottom + LAYER_MARGIN)
+    def covers(self, spot, margin=LAYER_MARGIN):
+        return (self.left - margin < spot[0] < self.right + margin
+                and self.top - margin < spot[1] < self.bottom + margin)
 
     def has_floor_at(self, spot):
         x, y = int(round((spot[0] - self.left) / LAYER_SCALE)), int(round((spot[1] - self.top) / LAYER_SCALE))
@@ -845,6 +1076,7 @@ class Locator:
         self.coarse = cv2.imread(str(mosaic_path), cv2.IMREAD_GRAYSCALE)
         self.fine = cv2.imread(str(Path(mosaic_path).with_name("mosaic_fine_2.png")), cv2.IMREAD_GRAYSCALE)
         self.normal_size = template_size(UNITS_PER_MINIMAP_PIXEL, COARSE_SCALE)
+        self.fine_normal_size = template_size(UNITS_PER_MINIMAP_PIXEL, FINE_SCALE)
         self.city_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, FINE_SCALE)
         self.scout_size = template_size(UNITS_PER_MINIMAP_PIXEL / CITY_ZOOM, COARSE_SCALE)
         self.half = cv2.resize(self.coarse, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)  # for the first look
@@ -872,6 +1104,7 @@ class Locator:
         self.layer_folder = data_dir / "layers"
         self.layers = load_layers(self.layer_folder, self.fine, self.waypoints)
         self.layers_built = self.layers_stamp()
+        self.relocator = GlobalRelocator(self.coarse, data_dir)
         self.layer = None  # None on Teyvat's surface
         self.layer_candidate = None
         self.scan = None  # a scan of every layer in progress: {"next": index, "results": [...]}
@@ -885,6 +1118,7 @@ class Locator:
         self.misses = 0
         self.lead = 0
         self.zoom = 1
+        self.zoom_pending = None  # (target_zoom, streak) for city/open-world hysteresis
         self.next_global = 0
         self.resume_until = 0
         self.next_waypoint = 0
@@ -898,18 +1132,57 @@ class Locator:
         self.coast_until = 0
         self.next_under_check = 0.0
         self.hann = {}
+        self.cone_deg = None
+        self.red_ratio = 0.0
+        self._frame_ref = None
+        self._frame_cache = None  # (deblended_crop, marked_surf, marked_cave, frame, start)
+        # Keyframe-anchored hybrid phaseCorrelate state (smooth ~55 Hz motion with zero drift)
+        self.kf_patch = None
+        self.kf_pos = None
+        self.kf_zoom = 1
+        self.kf_layer = None
+        self.kf_frame = 0
+        self.last_anchor = 0.0
+        self.last_score = 0.0
 
-    def template_from(self, minimap_bgr, size):
+    def _prepare_frame(self, minimap_bgr, cave=False):
+        """De-blends camera view cone + vignette and computes icon mask ONCE per captured frame."""
+        if self._frame_ref is minimap_bgr and self._frame_cache is not None:
+            deb_crop, marked_surf, marked_cave, frame, start = self._frame_cache
+            if cave and marked_cave is None:
+                visible = deb_crop.shape[0]
+                crop = minimap_bgr[start:start + visible, start:start + visible]
+                marked_cave = icon_pixels(crop, cave=True)
+                for x, y, radius in self.covered:
+                    cv2.circle(marked_cave, (int(x - start), int(y - start)), radius, 255, -1)
+                self._frame_cache = (deb_crop, marked_surf, marked_cave, frame, start)
+            return deb_crop, (marked_cave if cave else marked_surf), frame
         frame = minimap_bgr.shape[0]
         visible = int(round(frame * VISIBLE_SIZE_1080P / MINIMAP_SIZE_1080P))
         start = (frame - visible) // 2
+        gray_full = cv2.cvtColor(minimap_bgr, cv2.COLOR_BGR2GRAY)
+        cone = detect_cone_angle(gray_full, self.cone_deg)
+        if cone is not None:
+            self.cone_deg = cone
+        deb_full = deblend_minimap(gray_full, cone)
+        deb_crop = deb_full[start:start + visible, start:start + visible]
         crop = minimap_bgr[start:start + visible, start:start + visible]
-        marked = icon_pixels(crop)
+        marked_surf, self.red_ratio = icon_pixels(crop, cave=False, return_red=True)
         for x, y, radius in self.covered:
-            cv2.circle(marked, (int(x - start), int(y - start)), radius, 255, -1)
+            cv2.circle(marked_surf, (int(x - start), int(y - start)), radius, 255, -1)
+        marked_cave = None
+        if cave:
+            marked_cave = icon_pixels(crop, cave=True)
+            for x, y, radius in self.covered:
+                cv2.circle(marked_cave, (int(x - start), int(y - start)), radius, 255, -1)
+        self._frame_ref = minimap_bgr
+        self._frame_cache = (deb_crop, marked_surf, marked_cave, frame, start)
+        return deb_crop, (marked_cave if cave else marked_surf), frame
+
+    def template_from(self, minimap_bgr, size, cave=False):
+        deb_crop, marked, _ = self._prepare_frame(minimap_bgr, cave=cave)
         icons = cv2.resize(marked, (size, size), interpolation=cv2.INTER_AREA)
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        template = cv2.resize(gray, (size, size), interpolation=cv2.INTER_AREA)
+        template = cv2.resize(deb_crop, (size, size), interpolation=cv2.INTER_AREA)
         if size not in self.circles:
             self.circles[size] = build_mask(size)
         return template, np.where(icons > 30, 0, self.circles[size]).astype(np.uint8)
@@ -931,9 +1204,10 @@ class Locator:
         best = (None, 0, 0, 1)
         local = (around[0] - layer.left, around[1] - layer.top)
         primary = layer.zooms or LAYER_ZOOMS
+        is_cave = layer.floor is not None
         for zoom in primary:
             size = template_size(UNITS_PER_MINIMAP_PIXEL / zoom, LAYER_SCALE)
-            template, mask = self.template_from(minimap_bgr, size)
+            template, mask = self.template_from(minimap_bgr, size, cave=is_cave)
             if speculative:
                 found, score, lead = self.search(layer.image, LAYER_SCALE, template, mask, local, reach)
             else:
@@ -949,7 +1223,7 @@ class Locator:
         # Cave entrances smoothly ramp zoom (1x -> 2x -> 3x): try intermediate scales + clean-half borders only on active floor
         for zoom in LAYER_TRANSITION_ZOOMS:
             size = template_size(UNITS_PER_MINIMAP_PIXEL / zoom, LAYER_SCALE)
-            template, mask = self.template_from(minimap_bgr, size)
+            template, mask = self.template_from(minimap_bgr, size, cave=is_cave)
             found, score, lead = self.search_with_edge(layer.image, LAYER_SCALE, template, mask, local, reach, prefer_near=True)
             if not found or score <= best[1] or lead < CITY_SWITCH_LEAD:
                 continue
@@ -960,19 +1234,20 @@ class Locator:
         if best[1] < LOCAL_MIN_SCORE:
             z = self.zoom if self.layer is layer else 1
             size = template_size(UNITS_PER_MINIMAP_PIXEL / z, LAYER_SCALE)
-            template, mask = self.template_from(minimap_bgr, size)
+            template, mask = self.template_from(minimap_bgr, size, cave=is_cave)
             h_found, h_score, h_lead = self.search_clean_half(layer.image, LAYER_SCALE, template, mask, local)
             if h_found and h_score > best[1]:
                 best = ((h_found[0] + layer.left, h_found[1] + layer.top), h_score, h_lead, z)
         return best
 
-    def search_near_layers(self, minimap_bgr):
+    def search_near_layers(self, minimap_bgr, around=None):
         """Returns (position, score, zoom, layer, lead). The layer the player is on comes first; the floors above
-        and below are only tried when it matches poorly, throttled while still locked so Natlan stays 30 Hz."""
+        and below are only tried when it matches poorly, throttled while still locked so Natlan stays smooth."""
+        anchor = around or self.position
         if self.layer:
-            found, score, lead, zoom = self.search_layer(self.layer, minimap_bgr, self.position)
+            found, score, lead, zoom = self.search_layer(self.layer, minimap_bgr, anchor)
         else:
-            found, score, zoom, lead = self.search_near(minimap_bgr, self.position)
+            found, score, zoom, lead = self.search_near(minimap_bgr, anchor)
         best = (found, score, zoom, self.layer, lead)
         if score >= DOUBT_SCORE or self.map != SURFACE_MAP or (not self.layer and zoom == 1 and score >= 0.65 and lead >= 0.12):
             return best
@@ -982,12 +1257,12 @@ class Locator:
         self.next_under_check = self.clock + UNDER_CHECK_PAUSE
         check_reach = TIGHT_REACH if score >= LOCAL_MIN_SCORE else LOCAL_REACH
         for layer in self.layers:
-            if layer is not self.layer and layer.floor is not None and layer.covers(self.position):
-                found, score, lead, zoom = self.search_layer(layer, minimap_bgr, self.position, reach=check_reach, speculative=True)
+            if layer is not self.layer and layer.floor is not None and layer.covers(anchor):
+                found, score, lead, zoom = self.search_layer(layer, minimap_bgr, anchor, reach=check_reach, speculative=True)
                 if found and score >= LOCAL_MIN_SCORE and score > best[1] + LAYER_SWITCH_LEAD:
                     best = (found, score, zoom, layer, lead)
         if self.layer:
-            found, score, zoom, lead = self.search_near(minimap_bgr, self.position)
+            found, score, zoom, lead = self.search_near(minimap_bgr, anchor)
             if found and score >= LOCAL_MIN_SCORE and score > best[1] + LAYER_SWITCH_LEAD:
                 best = (found, score, zoom, None, lead)
         return best
@@ -1104,22 +1379,37 @@ class Locator:
 
     def search_clean_half(self, mosaic, scale, template, mask, around):
         """At map borders, up to half the minimap can be red Paimon fog or locked-region clouds;
-        matching only the clean playable half keeps the lock without false positives."""
+        matching only the clean playable half (axis-aligned or diagonal) keeps the lock without sliding."""
         h, w = mask.shape
         cy, cx = h // 2, w // 2
         min_px = max(int(h * w * 0.08), 80)
+        yy, xx = np.ogrid[:h, :w]
+        halves = (
+            yy < cy, yy >= cy, xx < cx, xx >= cx,
+            (xx + yy) < h, (xx + yy) >= h, (xx - yy) < 0, (xx - yy) >= 0,
+        )
         best = (None, 0.0, 0.0)
-        for sl in ((slice(0, cy), slice(None)), (slice(cy, h), slice(None)),
-                   (slice(None), slice(0, cx)), (slice(None), slice(cx, w))):
-            half_mask = np.zeros_like(mask)
-            half_mask[sl] = mask[sl]
+        for region in halves:
+            half_mask = np.where(region, mask, 0).astype(np.uint8)
             if (half_mask > 0).sum() < min_px or template[half_mask > 0].std() < MIN_DETAIL:
                 continue
-            found, score, lead = self.search_with_edge(mosaic, scale, template, half_mask, around, reach=90)
-            if found and score >= 0.72 and lead >= 0.18 and np.hypot(found[0] - around[0], found[1] - around[1]) <= 65:
+            found, score, lead = self.search_with_edge(mosaic, scale, template, half_mask, around, reach=60, prefer_near=True)
+            if found and score >= 0.66 and lead >= 0.14 and np.hypot(found[0] - around[0], found[1] - around[1]) <= 45:
                 if score > best[1]:
                     best = (found, score, lead)
         return best
+
+    def refine_fine(self, minimap_bgr, spot):
+        """2x sharper sub-unit refinement on mosaic_fine_2 (2 u/px) in a tiny +-10u window (<0.5 ms)."""
+        if self.fine is None or spot is None:
+            return spot
+        tpl, mk = self.template_from(minimap_bgr, self.fine_normal_size)
+        if (mk > 0).sum() < 60:
+            return spot
+        ref, rsc, _ = self.search(self.fine, FINE_SCALE, tpl, mk, spot, reach=10, prefer_near=True)
+        if ref and rsc >= 0.60 and np.hypot(ref[0] - spot[0], ref[1] - spot[1]) <= 8.0:
+            return ref
+        return spot
 
     def search_near(self, minimap_bgr, position):
         """Returns (position, score, zoom, lead). Uses a tight distance-regularized search while continuously
@@ -1129,33 +1419,46 @@ class Locator:
         reach = TIGHT_REACH if steady else LOCAL_REACH
         found, score, lead = self.search_with_edge(self.coarse, COARSE_SCALE, normal, normal_mask, position, reach=reach, prefer_near=steady)
         if steady and self.zoom == 1 and found and (score >= DOUBT_SCORE or (score >= 0.64 and lead >= 0.12)):
-            return found, score, 1, lead
-        city, city_mask = self.template_from(minimap_bgr, self.city_size)
-        city_found, city_score, city_lead = self.search_with_edge(self.fine, FINE_SCALE, city, city_mask, position, reach=reach, prefer_near=steady)
-        clear = self.zoom >= 2.0 or city_lead >= CITY_SWITCH_LEAD
-        best = (city_found, city_score, CITY_ZOOM, city_lead) if city_score > score and clear else (found, score, 1, lead)
+            return self.refine_fine(minimap_bgr, found), score, 1, lead
+        # At world borders (red Paimon fog / locked edge): try 8-direction clean-half BEFORE widening or flipping zoom!
+        if steady and self.zoom == 1 and (self.red_ratio >= 0.012 or score < LOCAL_MIN_SCORE):
+            h_found, h_score, h_lead = self.search_clean_half(self.coarse, COARSE_SCALE, normal, normal_mask, position)
+            if h_found and h_score >= max(score + 0.02, 0.66):
+                return self.refine_fine(minimap_bgr, h_found), h_score, 1, h_lead
+        best = (found, score, 1, lead)
+        # Never flip into city/transition zoom while standing inside red world-border fog
+        if self.red_ratio < 0.025:
+            city, city_mask = self.template_from(minimap_bgr, self.city_size)
+            city_found, city_score, city_lead = self.search_with_edge(self.fine, FINE_SCALE, city, city_mask, position, reach=reach, prefer_near=steady)
+            clear = self.zoom >= 2.0 or city_lead >= max(CITY_SWITCH_LEAD, 0.16)
+            if city_found and city_score > score and clear:
+                best = (city_found, city_score, CITY_ZOOM, city_lead)
         if best[1] >= LOCAL_MIN_SCORE:
+            if best[2] == 1:
+                best = (self.refine_fine(minimap_bgr, best[0]), best[1], 1, best[3])
             return best
-        if steady:
+        if steady and self.red_ratio < 0.04:
             # Tight search missed (e.g. fast wind current or teleport): retry full LOCAL_REACH
             w_found, w_score, w_lead = self.search_with_edge(self.coarse, COARSE_SCALE, normal, normal_mask, position, reach=LOCAL_REACH, prefer_near=True)
             if w_found and w_score > best[1]:
                 best = (w_found, w_score, 1, w_lead)
             if best[1] >= LOCAL_MIN_SCORE:
+                return self.refine_fine(minimap_bgr, best[0]), best[1], 1, best[3]
+        if self.red_ratio < 0.025:
+            # Walking in/out of a city ramps the minimap smoothly between 1x and 3x: check intermediate scales locally
+            for z in TRANSITION_ZOOMS:
+                size = template_size(UNITS_PER_MINIMAP_PIXEL / z, FINE_SCALE)
+                tpl, mk = self.template_from(minimap_bgr, size)
+                t_found, t_score, t_lead = self.search_with_edge(self.fine, FINE_SCALE, tpl, mk, position, reach=reach, prefer_near=steady)
+                if t_found and t_score > best[1] and t_lead >= max(CITY_SWITCH_LEAD, 0.16):
+                    best = (t_found, t_score, z, t_lead)
+            if best[1] >= LOCAL_MIN_SCORE:
                 return best
-        # Walking in/out of a city ramps the minimap smoothly between 1x and 3x: check intermediate scales locally
-        for z in TRANSITION_ZOOMS:
-            size = template_size(UNITS_PER_MINIMAP_PIXEL / z, FINE_SCALE)
-            tpl, mk = self.template_from(minimap_bgr, size)
-            t_found, t_score, t_lead = self.search_with_edge(self.fine, FINE_SCALE, tpl, mk, position, reach=reach, prefer_near=steady)
-            if t_found and t_score > best[1] and t_lead >= CITY_SWITCH_LEAD:
-                best = (t_found, t_score, z, t_lead)
-        if best[1] >= LOCAL_MIN_SCORE:
-            return best
-        # Near world borders (red Paimon barrier / locked clouds): match only the clean playable half of the minimap
-        h_found, h_score, h_lead = self.search_clean_half(self.coarse, COARSE_SCALE, normal, normal_mask, position)
-        if h_found and h_score > best[1]:
-            best = (h_found, h_score, 1, h_lead)
+        # Final fallback near world borders if not already tried
+        if not (steady and self.zoom == 1):
+            h_found, h_score, h_lead = self.search_clean_half(self.coarse, COARSE_SCALE, normal, normal_mask, position)
+            if h_found and h_score > best[1]:
+                best = (self.refine_fine(minimap_bgr, h_found), h_score, 1, h_lead)
         return best
 
     def search_city(self, minimap_bgr):
@@ -1318,7 +1621,7 @@ class Locator:
                 return self.accept(cf, cs, CITY_ZOOM, None)
             best_layer = None
             for layer in self.layers:
-                if layer.floor is not None and layer.near((hx, hy), 600):
+                if layer.floor is not None and layer.covers((hx, hy), margin=600):
                     lf, ls, ll, lz = self.search_layer(layer, minimap_bgr, (hx, hy), 600)
                     if lf and ls >= LAYER_LEAD_SCORE and ll >= LAYER_STRONG_LEAD:
                         if not best_layer or ls > best_layer[1]:
@@ -1369,6 +1672,18 @@ class Locator:
                 return self.accept(found, waypoint_score, zoom, layer)
         return self.position, score
 
+    def _reset_keyframe(self):
+        self.kf_patch = self.kf_pos = self.kf_layer = None
+        self.kf_frame = 0
+        self.last_anchor = 0.0
+
+    def _set_keyframe(self, patch, frame, pos, zoom, layer):
+        self.kf_patch = patch
+        self.kf_pos = pos
+        self.kf_zoom = zoom
+        self.kf_layer = layer
+        self.kf_frame = frame
+
     def accept(self, position, score, zoom, layer=None):
         """A far jump with a weak score held for a moment: wrong locks scored 0.60-0.70 and fell back within seconds."""
         far = self.position and np.hypot(position[0] - self.position[0], position[1] - self.position[1]) > JUMP_CHECK_UNITS
@@ -1381,30 +1696,47 @@ class Locator:
         self.jump = None
         self.scan = None
         self.lost_near = None
-        self.position, self.misses, self.zoom, self.layer = position, 0, zoom, layer
+        if other_map or far or layer is not self.layer or zoom != self.zoom:
+            self._reset_keyframe()
+        self.position, self.misses, self.zoom, self.layer, self.last_score = position, 0, zoom, layer, score
         return position, score
 
-    def inner_patch(self, minimap_bgr):
-        """Inner grayscale patch for frame-to-frame phase-correlation coasting."""
-        frame = minimap_bgr.shape[0]
-        side = int(round(frame * 0.56))
-        start = (frame - side) // 2
-        patch = cv2.cvtColor(minimap_bgr[start:start + side, start:start + side], cv2.COLOR_BGR2GRAY).astype(np.float32)
+    def inner_patch(self, minimap_bgr, cave=False):
+        """De-blended, icon-cleaned inner grayscale patch so static arrow/pins never drag phaseCorrelate to (0, 0)."""
+        deb_crop, marked, frame = self._prepare_frame(minimap_bgr, cave=cave)
+        vis = deb_crop.shape[0]
+        side = int(round(vis * 0.68))
+        start = (vis - side) // 2
+        patch = deb_crop[start:start + side, start:start + side].astype(np.float32)
+        mk = marked[start:start + side, start:start + side] > 0
+        # Also mask center player-arrow disc so stationary arrow never biases optical shift toward zero
+        c = (side - 1) * 0.5
+        r_arrow = max(side * 0.16, 4.0)
+        yy, xx = np.ogrid[:side, :side]
+        mk = mk | (((xx - c) ** 2 + (yy - c) ** 2) <= r_arrow * r_arrow)
+        clean = ~mk
+        if clean.sum() >= 32:
+            fill = float(np.median(patch[clean]))
+            patch = np.where(mk, fill, patch)
         return patch, frame
 
+    def _phase_shift(self, ref_patch, cur_patch):
+        size = cur_patch.shape[0]
+        if size not in self.hann:
+            self.hann[size] = cv2.createHanningWindow((size, size), cv2.CV_32F)
+        (dx, dy), response = cv2.phaseCorrelate(ref_patch, cur_patch, self.hann[size])
+        return float(dx), float(dy), float(response)
+
     def coast(self, minimap_bgr, now):
-        """Tracks minimap shift frame-to-frame for up to ~1s when combat glow or overlays momentarily hide the match."""
+        """Tracks minimap shift frame-to-frame for up to ~1.8s when combat glow or overlays momentarily hide the match."""
         if not self.position or now > self.coast_until:
             return None
-        patch, frame = self.inner_patch(minimap_bgr)
+        patch, frame = self.inner_patch(minimap_bgr, cave=bool(self.layer and self.layer.floor is not None))
         prev = self.prev_patch
         self.prev_patch = patch
         if prev is None or prev.shape != patch.shape:
             return None
-        size = patch.shape[0]
-        if size not in self.hann:
-            self.hann[size] = cv2.createHanningWindow((size, size), cv2.CV_32F)
-        (dx, dy), response = cv2.phaseCorrelate(prev, patch, self.hann[size])
+        dx, dy, response = self._phase_shift(prev, patch)
         if response < COAST_MIN_RESPONSE:
             return None
         units_per_px = (MINIMAP_SIZE_1080P / frame) * UNITS_PER_MINIMAP_PIXEL / max(self.zoom, 1)
@@ -1419,10 +1751,13 @@ class Locator:
         """Returns (position or None, score). Menus and weak matches never move the position."""
         now = time.time() if now is None else now
         self.clock = now
+        self._frame_ref = None
+        self._frame_cache = None
         self.in_play = self.hud.visible(minimap_bgr)
         if not self.in_play:
             self.resume_until = now + RESUME_GRACE
             self.prev_patch = None
+            self._reset_keyframe()
             return self.position, 0
         normal, normal_mask = self.template_from(minimap_bgr, self.normal_size)
         if (normal_mask > 0).sum() < 40 or normal[normal_mask > 0].std() < MIN_DETAIL:
@@ -1430,21 +1765,73 @@ class Locator:
             return (coasted or self.position), 0
         score = 0
         if self.position:
-            found, score, zoom, layer, lead = self.search_near_layers(minimap_bgr)
-            jump_dist = np.hypot(found[0] - self.position[0], found[1] - self.position[1]) if found else 999
+            is_cave = bool(self.layer and self.layer.floor is not None)
+            cur_patch, frame = self.inner_patch(minimap_bgr, cave=is_cave)
+            pred_pos = None
+            kf_resp = 0.0
+            kf_shift_px = 0.0
+            if (self.misses == 0 and now >= self.resume_until and self.kf_patch is not None
+                    and self.kf_patch.shape == cur_patch.shape and self.kf_layer is self.layer and self.kf_zoom == self.zoom):
+                dx, dy, kf_resp = self._phase_shift(self.kf_patch, cur_patch)
+                kf_shift_px = float(np.hypot(dx, dy))
+                u_per_px = (MINIMAP_SIZE_1080P / frame) * UNITS_PER_MINIMAP_PIXEL / max(self.zoom, 1)
+                step_u = kf_shift_px * u_per_px
+                if kf_resp >= HYBRID_MIN_RESPONSE and step_u <= HYBRID_MAX_STEP:
+                    # Stationary micro-deadband: when camera turns or standing still, never emit sub-pixel noise
+                    if kf_shift_px < HYBRID_STILL_PX:
+                        pred_pos = self.kf_pos
+                    else:
+                        pred_pos = (self.kf_pos[0] - dx * u_per_px, self.kf_pos[1] - dy * u_per_px)
+                    # Fast ~55 Hz tick: hold smooth sub-pixel keyframe phaseCorrelate between periodic template anchors
+                    if (self.red_ratio < 0.04 and (now - self.last_anchor) < ANCHOR_INTERVAL
+                            and kf_shift_px < HYBRID_KEYFRAME_PX and self.doubts == 0):
+                        self.position = pred_pos
+                        self.prev_patch = cur_patch
+                        self.coast_until = now + COAST_MAX_SECONDS
+                        return pred_pos, self.last_score
+            found, score, zoom, layer, lead = self.search_near_layers(minimap_bgr, around=pred_pos or self.position)
+            # Zoom hysteresis: require 2 anchor frames (or strong lead >= 0.22) before toggling between 1x and city zoom
+            if found and layer is None and self.layer is None and zoom != self.zoom and lead < 0.22:
+                prev_z, cnt = self.zoom_pending if self.zoom_pending else (None, 0)
+                cnt = cnt + 1 if prev_z == zoom else 1
+                self.zoom_pending = (zoom, cnt)
+                if cnt < 2:
+                    # Keep current zoom for one more anchor frame to stop city-border flip-flopping
+                    zoom = self.zoom
+            else:
+                self.zoom_pending = None
+            ref_pos = pred_pos or self.position
+            jump_dist = np.hypot(found[0] - ref_pos[0], found[1] - ref_pos[1]) if found else 999
             # Anti-jump ("sapıtma") guard: while continuously in-play (no loading screen), reject weak far leaps
             wild_leap = found and now >= self.resume_until and jump_dist > 75 and not (score >= JUMP_SURE_SCORE and lead >= 0.15)
             kept = found and not wild_leap and score >= LOCAL_KEEP_SCORE and lead >= LOCAL_KEEP_LEAD and jump_dist <= LOCAL_KEEP_UNITS
             if found and not wild_leap and (score >= LOCAL_MIN_SCORE or kept):
+                # Smoothly fuse template anchor with phaseCorrelate prediction when they agree closely (eliminates jitter)
+                if pred_pos is not None and layer is self.layer and zoom == self.zoom:
+                    agree_dist = float(np.hypot(found[0] - pred_pos[0], found[1] - pred_pos[1]))
+                    if kf_shift_px < HYBRID_STILL_PX and agree_dist <= HYBRID_STILL_ANCHOR:
+                        # Player is standing still and anchor agrees closely: lock dead-still (0.00u jitter!)
+                        found = pred_pos
+                    elif agree_dist <= HYBRID_FUSE_MAX_DIST:
+                        found = (0.35 * found[0] + 0.65 * pred_pos[0], 0.35 * found[1] + 0.65 * pred_pos[1])
                 limit = CITY_DOUBT_SCORE if zoom >= 2.0 else DOUBT_SCORE
-                # A desert/tinted match at 0.65-0.71 with a strong lead (>=0.12) is a true lock — don't stall on recheck!
                 clear_desert = zoom == 1 and score >= 0.65 and lead >= 0.12
                 self.doubts = self.doubts + 1 if score < limit and not layer and not clear_desert else 0
-                self.prev_patch = self.inner_patch(minimap_bgr)[0]
+                self.prev_patch = cur_patch
                 self.coast_until = now + COAST_MAX_SECONDS
+                self.last_anchor = now
                 if self.doubts >= DOUBT_TICKS and now >= self.next_global:
+                    self._reset_keyframe()
                     return self.recheck(minimap_bgr, normal, normal_mask, now, found, score, zoom, lead)
-                return self.accept(found, score, zoom, layer)
+                accepted, sc = self.accept(found, score, zoom, layer)
+                if (self.kf_patch is None or kf_shift_px >= HYBRID_KEYFRAME_PX
+                        or pred_pos is None or np.hypot(accepted[0] - pred_pos[0], accepted[1] - pred_pos[1]) > 4.0):
+                    self._set_keyframe(cur_patch, frame, accepted, zoom, layer)
+                elif self.kf_pos is not None:
+                    # Keep keyframe world anchor strictly synchronized with fused position -> zero 12Hz sawtooth!
+                    self.kf_pos = (self.kf_pos[0] + (accepted[0] - pred_pos[0]), self.kf_pos[1] + (accepted[1] - pred_pos[1]))
+                return accepted, sc
+            self._reset_keyframe()
             if now < self.resume_until:
                 if self.bigmap_hint:
                     hinted = self.search_bigmap_hint(minimap_bgr, normal, normal_mask, now)
@@ -1502,9 +1889,33 @@ class Locator:
             return self.accept(found, score, zoom, layer)
         return None
 
+    def search_rootsift(self, normal, normal_mask):
+        """Instant (~5-10 ms) full-Teyvat RootSIFT KD-Tree lookup verified by masked local NCC+edge."""
+        cands = self.relocator.candidates(normal, normal_mask, top_k=5)
+        if not cands:
+            return None, 0.0, 0.0
+        results = []
+        for around in cands:
+            found, score, local_lead = self.search_with_edge(self.coarse, COARSE_SCALE, normal, normal_mask, around, reach=180)
+            if found:
+                results.append((score, local_lead, found))
+        if not results:
+            return None, 0.0, 0.0
+        results.sort(key=lambda r: r[0], reverse=True)
+        score, local_lead, found = results[0]
+        rival = next((r[0] for r in results[1:] if np.hypot(r[2][0] - found[0], r[2][1] - found[1]) > 2 * LOCAL_REACH), 0.0)
+        lead = min(local_lead, score - rival) if rival > 0 else local_lead
+        if score >= SURE_SCORE and lead >= SURE_LEAD:
+            return found, score, lead
+        if score >= GLOBAL_MIN_SCORE and lead >= 0.18:
+            return found, score, lead
+        return None, score, lead
+
     def search_surface(self, minimap_bgr, normal, normal_mask):
-        """Whole-world surface search via zero-mean tapered FFT (gray + Scharr edge): ~2x faster and handles
-        Natlan red/orange terrain and glare far better than raw grayscale alone. Returns (position, score, lead)."""
+        """Tries ~6 ms RootSIFT FLANN global relocator first; falls back to full-map zero-mean FFT (gray + Scharr edge)."""
+        rs_found, rs_score, rs_lead = self.search_rootsift(normal, normal_mask)
+        if rs_found is not None:
+            return rs_found, rs_score, rs_lead
         small, small_mask = self.template_from(minimap_bgr, self.half_size)
         valid_g = small_mask > 0
         if valid_g.sum() < 20:

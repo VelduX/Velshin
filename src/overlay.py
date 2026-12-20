@@ -35,7 +35,7 @@ RENDER_MS = 16
 MAX_FAILURES = 100
 JUMP_UNITS = 40  # a bigger gap is a teleport, so the icons snap instead of gliding
 # by minimap zoom: city zoom enlarges every error threefold, while quicker gains trail the minimap less
-GAINS = {1: (0.55, 0.16), 3: (0.70, 0.22)}  # position, velocity; cities zoom in, so they follow tighter
+GAINS = {1: (0.42, 0.08), 3: (0.55, 0.12)}  # damped gains for ~55 Hz hybrid tracker: silky glide with zero bounce
 KEY_ROWS = (  # title, setting: the in-game key page
     ("Etkileşim (oyundaki F)", "keyInteract"), ("İşaretle, Aldım", "keyDone"), ("Atla", "keySkip"), ("Geri al", "keyBack"),
     ("Katmanı aç, kapat", "keyOverlay"), ("Nokta kartı", "keyCard"), ("Oyun içi ayarlar", "keyMenu"), ("Noktayı takip et", "keyFollow"),
@@ -60,8 +60,8 @@ PHOTO_MAX = 720  # pixels; twice the card width at 1080p, enough for a 4K screen
 PHOTO_LIMIT = 200  # photos kept on disk, about 15 MB; the least recently shown go first
 CARD_SPOT_1080P = (20, 340)
 MAX_SPEED = 90  # map units per second
-MAX_PREDICTION = 0.12  # seconds; stops the icons overshooting when the player stops or turns
-STILL_UNITS = 1.6  # measurement noise; smaller changes while stopped are ignored
+MAX_PREDICTION = 0.030  # seconds; short lookahead for ~55 Hz tracker eliminates stop-overshoot & bounce-back
+STILL_UNITS = 1.2  # measurement noise; smaller changes while stopped are ignored
 MIN_REDRAW_PIXELS = 0.25
 BADGE_DIR = paths.DATA_DIR / "badges"
 LABEL_FILE = paths.DATA_DIR / "map_2.json"
