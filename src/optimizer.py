@@ -68,7 +68,133 @@ SET_BONUSES = {
     "pale flame": ({"dmg": 25.0}, {"atk_pct": 18.0, "dmg": 25.0}),
     "bloodstained chivalry": ({"dmg": 25.0}, {"dmg": 20.0}),
     "echoes of an offering": ({"atk_pct": 18.0}, {"dmg": 25.0}),
+    "retracing bolide": ({"dmg": 0.0}, {"dmg": 40.0}),
+    "archaic petra": ({"dmg": 15.0}, {"dmg": 35.0}),
+    "crimson witch": ({"dmg": 15.0}, {"dmg": 15.0, "react_bonus": 0.15}),
+    "night of the sky's unveiling": ({"em": 80.0}, {"cr": 30.0, "dmg": 10.0}),
+    "silken moon's serenade": ({"er": 20.0}, {"em": 120.0}),
 }
+
+# Enka UI_RelicIcon_<setId>_ -> canonical English set name (backfills missing hashes in Enka loc.json)
+RELIC_ICON_SET_MAP = {
+    "14001": "Blizzard Strayer",
+    "14002": "Thundersoother",
+    "14003": "Lavawalker",
+    "14004": "Maiden Beloved",
+    "15001": "Gladiator's Finale",
+    "15002": "Viridescent Venerer",
+    "15003": "Wanderer's Troupe",
+    "15005": "Thundering Fury",
+    "15006": "Crimson Witch of Flames",
+    "15007": "Noblesse Oblige",
+    "15008": "Bloodstained Chivalry",
+    "15014": "Archaic Petra",
+    "15015": "Retracing Bolide",
+    "15016": "Heart of Depth",
+    "15017": "Tenacity of the Millelith",
+    "15018": "Pale Flame",
+    "15019": "Shimenawa's Reminiscence",
+    "15020": "Emblem of Severed Fate",
+    "15021": "Husk of Opulent Dreams",
+    "15022": "Ocean-Hued Clam",
+    "15023": "Vermillion Hereafter",
+    "15024": "Echoes of an Offering",
+    "15025": "Deepwood Memories",
+    "15026": "Gilded Dreams",
+    "15027": "Desert Pavilion Chronicle",
+    "15028": "Flower of Paradise Lost",
+    "15029": "Nymph's Dream",
+    "15030": "Vourukasha's Glow",
+    "15031": "Marechaussee Hunter",
+    "15032": "Golden Troupe",
+    "15033": "Song of Days Past",
+    "15034": "Nighttime Whispers in the Echoing Woods",
+    "15035": "Fragment of Harmonic Whimsy",
+    "15036": "Unfinished Reverie",
+    "15037": "Scroll of the Hero of Cinder City",
+    "15038": "Obsidian Codex",
+    "15039": "Long Night's Oath",
+    "15040": "Finale of the Deep Galleries",
+    "15041": "Night of the Sky's Unveiling",
+    "15042": "Silken Moon's Serenade",
+}
+
+# Turkish (ASCII-folded lowercase) artifact set names -> canonical English set name
+TR_SET_TO_EN = {
+    "parcalanan kader amblemi": "Emblem of Severed Fate",
+    "yankili ormanda gece fisiltisi": "Nighttime Whispers in the Echoing Woods",
+    "gokyuzu duvaginin acildigi gece": "Night of the Sky's Unveiling",
+    "altin kumpanya": "Golden Troupe",
+    "asil minnettarlik": "Noblesse Oblige",
+    "tasordu'nun azmi": "Tenacity of the Millelith",
+    "tasordunun azmi": "Tenacity of the Millelith",
+    "kizil alev cadisi": "Crimson Witch of Flames",
+    "derinligin kalbi": "Heart of Depth",
+    "geri donen goktasi": "Retracing Bolide",
+    "vourukasha'nin pariltisi": "Vourukasha's Glow",
+    "vourukashanin pariltisi": "Vourukasha's Glow",
+    "gladyatorun sonu": "Gladiator's Finale",
+    "gok kubbe golgesi": "Viridescent Venerer",
+    "yesil golge": "Viridescent Venerer",
+    "gezginin kumpanyasi": "Wanderer's Troupe",
+    "yildirim ofkesi": "Thundering Fury",
+    "kanli sovalye": "Bloodstained Chivalry",
+    "arkaik kaya": "Archaic Petra",
+    "solgun alev": "Pale Flame",
+    "shimenawa'nin hatirasi": "Shimenawa's Reminiscence",
+    "shimenawanin hatirasi": "Shimenawa's Reminiscence",
+    "gorkemli ruyalarin kabugu": "Husk of Opulent Dreams",
+    "okyanus renkli istiridye": "Ocean-Hued Clam",
+    "kizil otesi": "Vermillion Hereafter",
+    "sunu yankilari": "Echoes of an Offering",
+    "derin orman hatiralari": "Deepwood Memories",
+    "yaldizli ruyalar": "Gilded Dreams",
+    "col kosku guncesi": "Desert Pavilion Chronicle",
+    "kayip cennet cicegi": "Flower of Paradise Lost",
+    "perinin ruyasi": "Nymph's Dream",
+    "marechaussee avcisi": "Marechaussee Hunter",
+    "gecmis gunlerin sarkisi": "Song of Days Past",
+    "uyumlu heves parcasi": "Fragment of Harmonic Whimsy",
+    "bitmemis hayal": "Unfinished Reverie",
+    "koz sehrin kahramani parsomeni": "Scroll of the Hero of Cinder City",
+    "obsidyen kodeks": "Obsidian Codex",
+    "uzun gecenin yemini": "Long Night's Oath",
+    "derin galerilerin finali": "Finale of the Deep Galleries",
+    "buz kiran": "Blizzard Strayer",
+    "kar firtinasi gezgini": "Blizzard Strayer",
+    "sevgili hanimefendi": "Maiden Beloved",
+}
+
+
+def _fold_tr(text):
+    return (
+        (text or "")
+        .replace("\u0130", "I").replace("\u0131", "i").replace("\u0307", "")
+        .replace("ş", "s").replace("Ş", "S").replace("ğ", "g").replace("Ğ", "G")
+        .replace("ç", "c").replace("Ç", "C").replace("ö", "o").replace("Ö", "O")
+        .replace("ü", "u").replace("Ü", "U")
+    )
+
+
+def canonical_set_name(set_name="", icon=""):
+    """Resolves Turkish or English set name or Enka UI_RelicIcon_<id>_ into canonical English set name."""
+    if icon:
+        m = re.search(r"UI_RelicIcon_(\d+)_", str(icon))
+        if m and m.group(1) in RELIC_ICON_SET_MAP:
+            return RELIC_ICON_SET_MAP[m.group(1)]
+    raw = (set_name or "").strip()
+    if not raw:
+        return ""
+    folded = re.sub(r"[^a-z0-9' ]+", " ", _fold_tr(raw).lower()).strip()
+    if folded in TR_SET_TO_EN:
+        return TR_SET_TO_EN[folded]
+    for tk, en in TR_SET_TO_EN.items():
+        if len(folded) >= 8 and (tk in folded or folded in tk):
+            return en
+    for ek in SET_BONUSES:
+        if ek == folded or (len(folded) >= 8 and (ek in folded or folded in ek)):
+            return _camel_to_title(ek) if " " not in ek else " ".join(w if w in ("of", "the", "in", "to", "and") else w.capitalize() for w in ek.split())
+    return raw
 
 # GOOD (Genshin Open Object Description) stat key mapping -> Enka FIGHT_PROP_*
 GOOD_STAT_MAP = {
@@ -156,8 +282,9 @@ def _norm_set(name):
 
 
 def artifact_fingerprint(slot, set_name, level, main_prop, substats):
+    # Set-language independent fingerprint so Enka (EN), HoYoLAB, GOOD, and Turkish Fast Scan always merge into 1 entry
     subs_norm = tuple(sorted((p, round(float(v), 1)) for p, v in substats))
-    raw = f"{slot}|{_norm_set(set_name)}|{int(level)}|{main_prop}|{subs_norm}"
+    raw = f"{slot}|{int(level)}|{main_prop}|{subs_norm}"
     return hashlib.sha1(raw.encode("utf8")).hexdigest()[:14]
 
 
@@ -222,29 +349,167 @@ def upsert_artifact(slot, set_name, rarity, level, main_prop, main_val, substats
     if slot not in akasha.SLOT_ORDER or not substats:
         return None, False
     inv = load_inventory()
-    aid = artifact_fingerprint(slot, set_name, level, main_prop, substats)
-    is_new = aid not in inv["artifacts"]
-    prev = inv["artifacts"].get(aid) or {}
-    # Preserve richer metadata (icon/setName/owner) when merging across Enka, HoYoLAB, GOOD, and Scan
-    merged_owner = owner if owner else prev.get("owner", "")
-    merged_set = set_name if set_name else prev.get("setName", "")
-    merged_icon = icon if icon else prev.get("icon", "")
-    entry = {
-        "id": aid,
-        "slot": slot,
-        "setName": merged_set,
-        "rarity": int(rarity),
-        "level": int(level),
-        "mainProp": main_prop,
-        "mainVal": round(float(main_val), 1),
-        "substats": [[p, round(float(v), 1)] for p, v in substats],
-        "owner": merged_owner,
-        "source": source if is_new else (source if source in ("good", "hoyolab", "enka") else prev.get("source", source)),
-        "icon": merged_icon,
-    }
+    canon_set = canonical_set_name(set_name, icon)
+    clean_subs = [(p, round(float(v), 1)) for p, v in substats]
+    aid = artifact_fingerprint(slot, canon_set, level, main_prop, clean_subs)
+
+    # Smart subset / fuzzy match: prevent partial-OCR scan duplicates of an existing richer artifact
+    sub_set = set(clean_subs)
     with _inv_lock:
+        if aid not in inv["artifacts"] and source == "scan":
+            for existing_id, ex in list(inv["artifacts"].items()):
+                if ex.get("slot") != slot or int(ex.get("level", -1)) != int(level):
+                    continue
+                ex_subs = {(p, round(float(v), 1)) for p, v in (ex.get("substats") or [])}
+                overlap = len(sub_set & ex_subs)
+                if (len(sub_set) <= len(ex_subs) and sub_set.issubset(ex_subs)) or overlap >= 3:
+                    if canon_set and not ex.get("setName"):
+                        ex["setName"] = canon_set
+                    return ex, False
+                if len(sub_set) > len(ex_subs) and ex_subs.issubset(sub_set) and ex.get("source") == "scan":
+                    del inv["artifacts"][existing_id]
+                    break
+        is_new = aid not in inv["artifacts"]
+        prev = inv["artifacts"].get(aid) or {}
+        merged_owner = owner if owner else prev.get("owner", "")
+        merged_set = canon_set if canon_set else prev.get("setName", "")
+        merged_icon = icon if icon else prev.get("icon", "")
+        entry = {
+            "id": aid,
+            "slot": slot,
+            "setName": merged_set,
+            "rarity": int(rarity),
+            "level": int(level),
+            "mainProp": main_prop,
+            "mainVal": round(float(main_val), 1),
+            "substats": [[p, v] for p, v in clean_subs],
+            "owner": merged_owner,
+            "source": source if is_new else (source if source in ("good", "hoyolab", "enka") else prev.get("source", source)),
+            "icon": merged_icon,
+        }
         inv["artifacts"][aid] = entry
     return entry, is_new
+
+
+def cleanup_inventory():
+    """Backfills canonical English set names from Enka icons and removes duplicate/partial OCR scan artifacts."""
+    inv = load_inventory()
+    changed = False
+    with _inv_lock:
+        raw_items = list(inv["artifacts"].values())
+        # Process authoritative sources first so scan subsets collapse cleanly into them
+        prio = {"good": 0, "hoyolab": 1, "enka": 2, "scan": 3}
+        raw_items.sort(key=lambda a: (prio.get(a.get("source", "scan"), 4), -len(a.get("substats") or [])))
+        rebuilt = {}
+        for a in raw_items:
+            slot = a.get("slot", "")
+            if slot not in akasha.SLOT_ORDER:
+                changed = True
+                continue
+            subs = [(p, round(float(v), 1)) for p, v in (a.get("substats") or [])]
+            if not subs:
+                changed = True
+                continue
+            src = a.get("source", "scan")
+            lvl = int(a.get("level", 20))
+            mval = round(float(a.get("mainVal", 0.0)), 1)
+            # Drop obviously corrupted old Turkish-OCR scan records (4.780->4.8, 46,6->466, 62,2->622, <3 subs at +20)
+            if src == "scan" and (mval in (4.8, 466.0, 622.0) or (lvl >= 16 and len(subs) < 3)):
+                changed = True
+                continue
+            cset = canonical_set_name(a.get("setName", ""), a.get("icon", ""))
+            if cset != a.get("setName", ""):
+                changed = True
+            mprop = a.get("mainProp", "")
+            aid = artifact_fingerprint(slot, cset, lvl, mprop, subs)
+            if aid in rebuilt:
+                ex = rebuilt[aid]
+                if cset and not ex.get("setName"):
+                    ex["setName"] = cset
+                changed = True
+                continue
+            sub_set = set(subs)
+            dup = False
+            if src == "scan":
+                for ex in rebuilt.values():
+                    if ex.get("slot") != slot or int(ex.get("level", -1)) != lvl:
+                        continue
+                    ex_subs = {(p, round(float(v), 1)) for p, v in (ex.get("substats") or [])}
+                    if sub_set.issubset(ex_subs) or len(sub_set & ex_subs) >= 3:
+                        if cset and not ex.get("setName"):
+                            ex["setName"] = cset
+                        dup = True
+                        changed = True
+                        break
+            if dup:
+                continue
+            if aid != a.get("id"):
+                changed = True
+            rebuilt[aid] = {**a, "id": aid, "setName": cset, "substats": [[p, v] for p, v in subs]}
+        if changed or len(rebuilt) != len(inv["artifacts"]):
+            inv["artifacts"] = rebuilt
+            changed = True
+    if changed:
+        save_inventory()
+    return inventory_summary()
+
+
+def suggest_best_owner(slot, main_prop, substats, rarity=5, level=20):
+    """Finds the best-matching owned character for a live-scanned artifact and compares RV% against their equipped piece."""
+    inv = load_inventory()
+    by_owner = {}
+    for a in inv["artifacts"].values():
+        ow = a.get("owner")
+        if ow:
+            by_owner.setdefault(ow, []).append(a)
+    if not by_owner:
+        return None
+    # Map character name -> useful substats from akasha.CHAR_PROFILES
+    name_to_useful = {}
+    try:
+        store = akasha._load_store()
+        chars_meta = store.get("characters") or {}
+        loc = store.get("loc") or {}
+        for cid_str, meta in chars_meta.items():
+            cid = int(cid_str) if cid_str.isdigit() else 0
+            if cid in akasha.CHAR_PROFILES:
+                cname = loc.get(str(meta.get("NameTextMapHash", ""))) or ""
+                if cname:
+                    name_to_useful[cname] = akasha.CHAR_PROFILES[cid][1]
+    except Exception:
+        pass
+    best = None
+    default_useful = ("FIGHT_PROP_CRITICAL", "FIGHT_PROP_CRITICAL_HURT", "FIGHT_PROP_ATTACK_PERCENT", "FIGHT_PROP_CHARGE_EFFICIENCY", "FIGHT_PROP_ELEMENT_MASTERY")
+    for owner_name, eq_list in by_owner.items():
+        useful = name_to_useful.get(owner_name, default_useful)
+        cand_score = akasha.score_artifact(substats, useful_props=useful, rarity=rarity, level=level, main_prop=main_prop)
+        cand_rv = int(cand_score["rvUseful"])
+        # Main stat sanity check for sands/goblet/circlet
+        if slot in ("sands", "goblet", "circlet") and main_prop:
+            # Penalize completely mismatched DEF%/HP% main stat for non-scaling characters
+            if main_prop == "FIGHT_PROP_DEFENSE_PERCENT" and "FIGHT_PROP_DEFENSE_PERCENT" not in useful:
+                continue
+            if main_prop == "FIGHT_PROP_HP_PERCENT" and "FIGHT_PROP_HP_PERCENT" not in useful:
+                continue
+        eq_rv = None
+        if slot:
+            for ea in eq_list:
+                if ea.get("slot") == slot:
+                    eq_s = akasha.score_artifact([(p, v) for p, v in (ea.get("substats") or [])],
+                                                 useful_props=useful, rarity=ea.get("rarity", 5), level=ea.get("level", 20),
+                                                 main_prop=ea.get("mainProp", ""))
+                    eq_rv = int(eq_s["rvUseful"])
+                    break
+        delta = (cand_rv - eq_rv) if eq_rv is not None else 0
+        rank_key = (delta if eq_rv is not None and delta > 0 else -999, cand_rv)
+        if best is None or rank_key > best[0]:
+            best = (rank_key, {
+                "character": owner_name,
+                "rv": cand_rv,
+                "equippedRv": eq_rv,
+                "deltaRv": delta,
+            })
+    return best[1] if best and best[1]["rv"] >= 280 else None
 
 
 def upsert_weapon(name, weapon_type="", rarity=4, level=90, refinement=1, owner="", source="enka"):

@@ -488,7 +488,9 @@ def bigmap_view(position, settings, known):
 
 def overlay_view(known_pins=None):
     """What the overlay draws, and the video player window it keeps on the card's photo."""
-    return {**overlay_answer(known_pins), "video": video["window"] if video_open() else None}
+    fs = position_tracker.fast_scan_status() if position_tracker else None
+    active_fs = fs if (fs and fs.get("active")) else None
+    return {**overlay_answer(known_pins, fast_scan=active_fs), "fastScan": active_fs, "video": video["window"] if video_open() else None}
 
 
 def menu_payload(settings):
@@ -498,7 +500,7 @@ def menu_payload(settings):
     return {"menu": True, "settings": dict(settings), "keyNames": key_names(), "pick": pick_view(), "faces": faces["list"]}
 
 
-def overlay_answer(known_pins):
+def overlay_answer(known_pins, fast_scan=None):
     position = current_position()
     if not position.get("focused"):  # Alt-Tabbed to another app/monitor: hide all TOPMOST in-game UI at once
         return {"show": False, "server": os.getpid()}
@@ -531,11 +533,14 @@ def overlay_answer(known_pins):
                 "bubbleX": settings["bubbleX"], "bubbleY": settings["bubbleY"], "face": settings["bubbleFace"],
                 "language": settings["language"], "client": position["client"], "region": position["region"],
                 "scale": position["scale"], "bubble": searching_bubble, **menu_payload(settings)}
-    if panel["menu"] and status == "menu" and position.get("client"):
+    if (panel["menu"] or fast_scan) and status == "menu" and position.get("client"):
         return {"show": False, "inPlay": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
                 "language": settings["language"], "client": position["client"], "scale": position["scale"],
                 **menu_payload(settings)}
     if (not settings["overlayOn"] and not panel["menu"]) or status != "tracking":
+        if fast_scan and position.get("client"):
+            return {"show": False, "server": os.getpid(), "share": overlay_shared, "language": settings["language"],
+                    "client": position["client"], "scale": position.get("scale", 1.0), **menu_payload(settings)}
         return {"show": False, "server": os.getpid()}
     here = (position["x"], position["y"])
     target = None
@@ -1358,8 +1363,8 @@ def toggle_share():
     return overlay_shared
 
 
-def toggle_menu():
-    panel["menu"] = not panel["menu"]
+def toggle_menu(force=None):
+    panel["menu"] = (not panel["menu"]) if force is None else bool(force)
     if panel["menu"]:
         pick_here()
 
@@ -1587,7 +1592,8 @@ class Handler(SimpleHTTPRequestHandler):
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return None
         if self.path == "/api/overlay/menu":
-            toggle_menu()
+            body = self.read_json()
+            toggle_menu(body["open"] if isinstance(body, dict) and "open" in body else None)
             return self.send_json(200, panel)
         if self.path == "/api/backups/restore":
             rev = restore_backup(self.read_json().get("name", ""))
@@ -1757,6 +1763,10 @@ def main():
     url = f"http://{HOST}:{PORT}/"
     print(f"Çalışıyor: {url}  (kapatmak için Ctrl+C)")
     load_teyvat_points()
+    try:
+        optimizer.cleanup_inventory()
+    except Exception:
+        pass
     threading.Thread(target=refresh_map_data, daemon=True).start()
     threading.Thread(target=load_site_links, daemon=True).start()
     threading.Thread(target=load_faces, daemon=True).start()

@@ -496,32 +496,45 @@ _ART_TIER_COLORS = {
 }
 
 
+def render_fast_pill(fs, scale):
+    """Sleek floating top-center bar while 15s Passive Fast Bag Scan is active (never blocks bag or center!)."""
+    width, height, pad = 420, 42, 12
+    painter = Painter(width, height, scale)
+    painter.body()
+    # Live emerald indicator dot
+    painter.draw.ellipse(painter.box(pad, height / 2 - 4, pad + 8, height / 2 + 4), fill=(104, 224, 184, 255))
+    saved = int(fs.get("saved", 0))
+    dupes = int(fs.get("dupes", 0))
+    queued = int(fs.get("queued", 0))
+    title = f"{tr('Çanta Kaydı')}: {saved} {tr('yeni')}" + (f" · {dupes} {tr('aynı')}" if dupes else "") + (f" · {queued}…" if queued else "")
+    stop_box = (width - pad - 76, 6, width - pad, height - 6)
+    painter.text(pad + 15, height / 2, painter.fit(title, "semi", 12, stop_box[0] - pad - 22), "semi", 12, TEXT)
+    painter.button(stop_box, tr("Durdur"), ("fast_stop",), primary=True)
+    return painter.done()
+
+
 def render_artifact_card(art, scale):
-    """Compact click-through Artifact RV% / CV / Compare / Fast Bag Scan card drawn beside the in-game panel."""
-    fs = art.get("fastScan")
-    if fs:
-        width, height, pad = 264, 96, 14
-        painter = Painter(width, height, scale)
-        painter.body()
-        painter.text(pad, 20, tr("Hızlı Çanta Kaydı AÇIK"), "bold", 13.5, (104, 224, 184, 255))
-        stat_s = f"{fs.get('captured', 0)} {tr('yakalandı')} · {fs.get('saved', 0)} {tr('yeni')}" + (f" · {fs.get('queued', 0)} …" if fs.get("queued") else "")
-        painter.text(pad, 44, stat_s, "semi", 12, GOLD)
-        last_n = fs.get("lastName") or tr("Çantada +20 parçalara hızlıca tıkla geç")
-        painter.text(pad, 68, painter.fit(last_n, "regular", 11, width - pad * 2), "regular", 11, TEXT)
-        image, _ = painter.done()
-        return image
+    """Compact click-through Artifact RV% / CV / Compare / Best-Character card drawn beside the in-game panel."""
+    if art.get("fastScan"):
+        return None
     subs = art.get("substats") or []
     pot = art.get("potential")
     cmp_info = art.get("compare")
+    best_for = art.get("bestFor")
     best = art.get("best")
-    width = 256
+    width = 264
     pad = 14
     header_h = 58
     sub_h = 22
     cmp_h = 36 if cmp_info else 0
     pot_h = 44 if pot else 0
+    owner_h = 34 if best_for else 0
     best_h = 22 if (best and not cmp_info) else 0
-    height = header_h + 10 + len(subs) * sub_h + (8 + cmp_h if cmp_info else 0) + (8 + pot_h if pot else 0) + (6 + best_h if best_h else 0) + 8
+    height = (header_h + 10 + len(subs) * sub_h
+              + (8 + cmp_h if cmp_info else 0)
+              + (8 + owner_h if best_for else 0)
+              + (8 + pot_h if pot else 0)
+              + (6 + best_h if best_h else 0) + 8)
     painter = Painter(width, height, scale)
     painter.body()
     tier_fg, tier_bg = _ART_TIER_COLORS.get(art.get("tierId", "mid"), _ART_TIER_COLORS["mid"])
@@ -558,6 +571,18 @@ def render_artifact_card(art, scale):
         painter.text(pad, y + 7, verdict, "bold", 11.5, c_col)
         painter.text(pad, y + 23, f"{drv:+d}% RV  ·  {dcv:+.1f} CV", "semi", 11, c_col)
         y += cmp_h - 3
+    if best_for:
+        y += 4
+        painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
+        y += 7
+        bf_delta = int(best_for.get("deltaRv", 0))
+        bf_char = best_for.get("character", "")
+        bf_col = (104, 224, 184, 255) if bf_delta > 0 else GOLD
+        line1 = f"{tr('En uygun')}: {bf_char} ({best_for.get('rv', 0)}% RV)"
+        line2 = f"{tr('Takılıdan')} {bf_delta:+d}% RV {tr('artış!')}" if bf_delta > 0 else tr("Alternatif / yedek parça")
+        painter.text(pad, y + 7, painter.fit(line1, "bold", 11.5, width - pad * 2), "bold", 11.5, bf_col)
+        painter.text(pad, y + 22, painter.fit(line2, "regular", 10.5, width - pad * 2), "regular", 10.5, bf_col if bf_delta > 0 else SOFT)
+        y += owner_h - 3
     if pot:
         y += 4
         painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
@@ -585,7 +610,7 @@ def _rank_colors(top_pct):
     return (195, 202, 214, 255), (46, 52, 64, 235)
 
 
-def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status_msg, scale, fast_scan=False):
+def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status_msg, scale, fast_scan=False, opt_result=None, opt_busy=False):
     """In-game Builds & Akasha page with direct UID input, Fast Bag Scan toggle, Akasha Top %, artifact CV/RV% & weapon comparator."""
     width = MENU_PAD * 2 + MENU_COLUMN * 2 + MENU_GAP
     height = 570
@@ -723,12 +748,51 @@ def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status
         if len(tips) > 1 and y + 24 < height - pad:
             painter.text(left_x0, y + 23, painter.fit(tips[1].get("text", ""), "regular", 10.5, left_x1 - left_x0), "regular", 10.5, SOFT)
 
-    # --- RIGHT COLUMN: Weapon Comparator + Main-Stat Swaps ---
+    # --- RIGHT COLUMN: 1-Click Build Optimizer Recommendation + Weapon Comparator ---
     ry = body_y
-    painter.text(right_x0, ry + 8, tr("HANGİ SİLAH DAHA İYİ?") + f" ({ch.get('scaling', 'ATK')})", "bold", 10.5, SECTION)
-    ry += 22
-    for w in (ch.get("weaponCompare") or [])[:7]:
-        rh = 26
+    opt_btn = (right_x1 - 138, ry - 2, right_x1, ry + 24)
+    painter.text(right_x0, ry + 11, tr("EN İYİ BUİLD ÖNERİSİ"), "bold", 10.5, SECTION)
+    painter.button(opt_btn, tr("Hesaplanıyor…") if opt_busy else tr("En İyi Buildi Bul"), ("run_opt",), primary=True)
+    ry += 30
+    if opt_result and not opt_result.get("error"):
+        gain = float(opt_result.get("gainPct", 0.0))
+        pool_n = int(opt_result.get("poolTotal", 0))
+        best_res = (opt_result.get("results") or [None])[0]
+        box_h = 84 if (best_res and gain > 0.3) else 44
+        painter.draw.rounded_rectangle(painter.box(right_x0, ry, right_x1, ry + box_h), painter.px(9),
+                                       fill=(28, 52, 46, 220) if gain > 0.3 else (46, 52, 64, 195),
+                                       outline=(104, 224, 184, 210) if gain > 0.3 else LINE, width=max(painter.px(1), 1))
+        if best_res and gain > 0.3:
+            bs = best_res.get("stats") or {}
+            head_s = f"+{gain:.1f}% {tr('Hasar Artışı')}  ·  CR {bs.get('cr', 0)}% / CD {bs.get('cd', 0)}%"
+            painter.text(right_x0 + 9, ry + 14, painter.fit(head_s, "bold", 11.5, right_x1 - right_x0 - 18), "bold", 11.5, (104, 224, 184, 255))
+            swapped = [p for p in (best_res.get("pieces") or []) if p.get("changed")]
+            if swapped:
+                slot_tr = {"flower": tr("Çiçek"), "plume": tr("Tüy"), "sands": tr("Kum"), "goblet": tr("Kadeh"), "circlet": tr("Taç")}
+                s_lines = [f"{slot_tr.get(p['slot'], p['slot'])}: {p.get('mainLabel', '')}" + (f" ({p['owner']})" if p.get("owner") else f" ({tr('Çanta')})") for p in swapped[:4]]
+                painter.text(right_x0 + 9, ry + 36, painter.fit(tr("Değiştir") + ": " + " · ".join(s_lines[:2]), "semi", 10.5, right_x1 - right_x0 - 18), "semi", 10.5, TEXT)
+                if len(s_lines) > 2:
+                    painter.text(right_x0 + 9, ry + 54, painter.fit(" · ".join(s_lines[2:]), "semi", 10.5, right_x1 - right_x0 - 18), "semi", 10.5, TEXT)
+                sets_s = ", ".join(best_res.get("sets") or []) or tr("Karma set")
+                painter.text(right_x0 + 9, ry + 72, painter.fit(f"{sets_s} · {pool_n} {tr('parça tarandı')}", "regular", 9.8, right_x1 - right_x0 - 18), "regular", 9.8, SOFT)
+        else:
+            msg_o = f"{tr('Mevcut build havuzdaki en iyisi!')} ({pool_n} {tr('parça')})"
+            painter.text(right_x0 + 9, ry + 22, painter.fit(msg_o, "semi", 11, right_x1 - right_x0 - 18), "semi", 11, GOLD)
+        ry += box_h + 10
+    elif opt_result and opt_result.get("error"):
+        painter.text(right_x0, ry + 10, painter.fit(opt_result["error"], "regular", 10.5, right_x1 - right_x0), "regular", 10.5, (240, 138, 134, 255))
+        ry += 24
+    else:
+        painter.text(right_x0, ry + 10, painter.fit(tr("Elindeki tüm parçalardan (Enka + Çanta) en yüksek hasarı bulur."), "regular", 10.5, right_x1 - right_x0), "regular", 10.5, SOFT)
+        ry += 24
+
+    painter.draw.line((*painter.at(right_x0, ry), *painter.at(right_x1, ry)), fill=LINE, width=max(painter.px(1), 1))
+    ry += 10
+    painter.text(right_x0, ry + 6, tr("HANGİ SİLAH DAHA İYİ?") + f" ({ch.get('scaling', 'ATK')})", "bold", 10.5, SECTION)
+    ry += 20
+    max_weps = 4 if (opt_result and float(opt_result.get("gainPct", 0.0)) > 0.3) else 5
+    for w in (ch.get("weaponCompare") or [])[:max_weps]:
+        rh = 25
         is_eq = bool(w.get("equipped"))
         if is_eq:
             painter.draw.rounded_rectangle(painter.box(right_x0, ry, right_x1, ry + rh), painter.px(7), fill=(68, 60, 42, 220), outline=GOLD, width=max(painter.px(1), 1))
@@ -746,15 +810,15 @@ def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status
         painter.text(right_x1 - 8, ry + rh / 2, dtxt, "bold", 11.5, dcol, "rm")
         ry += rh + 3
 
-    ry += 10
+    ry += 8
     painter.draw.line((*painter.at(right_x0, ry), *painter.at(right_x1, ry)), fill=LINE, width=max(painter.px(1), 1))
-    ry += 10
+    ry += 8
     painter.text(right_x0, ry + 6, tr("MAIN STAT KIYASLAYICI"), "bold", 10.5, SECTION)
-    ry += 20
+    ry += 18
     swaps = ch.get("mainSwaps") or {}
     for slot_key, slot_lbl in (("sands", "Sands"), ("goblet", "Goblet"), ("circlet", "Circlet")):
         rows = swaps.get(slot_key) or []
-        if not rows:
+        if not rows or ry + 20 > height - pad:
             continue
         painter.text(right_x0, ry + 8, slot_lbl, "semi", 11, GOLD)
         parts = []
@@ -763,10 +827,10 @@ def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status
             parts.append(f"{r['label']} ({tag})")
         summary = "   ".join(parts)
         painter.text(right_x0 + 54, ry + 8, painter.fit(summary, "regular", 10.5, right_x1 - right_x0 - 54), "regular", 10.5, TEXT)
-        ry += 24
+        ry += 22
 
-    if ak and ak.get("name"):
-        ry += 6
+    if ak and ak.get("name") and ry + 16 <= height - pad:
+        ry += 4
         lb = f"Akasha: {ak['name']}" + (f" ({ak['variant']})" if ak.get("variant") else "") + f" · #{ak['rank']:,}/{ak['outOf']:,}"
         painter.text(right_x0, min(ry + 8, height - pad - 8), painter.fit(lb, "regular", 10.5, right_x1 - right_x0), "regular", 10.5, SOFT)
 

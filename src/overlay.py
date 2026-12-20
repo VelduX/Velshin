@@ -310,6 +310,8 @@ class Menu:
         self.akasha_busy = False
         self.akasha_rev = 0
         self.fast_scan = False
+        self.opt_results = {}
+        self.opt_busy = False
 
     def _restore_game_focus(self):
         user32 = ctypes.windll.user32
@@ -367,6 +369,30 @@ class Menu:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def run_optimize(self):
+        chars = (self.akasha_data or {}).get("characters") or []
+        if not chars or self.opt_busy:
+            return
+        ch = chars[max(0, min(self.akasha_char, len(chars) - 1))]
+        cid = ch.get("id")
+        uid = (self.akasha_data.get("player") or {}).get("uid") or self.uid_text
+        self.opt_busy = True
+        self.akasha_rev += 1
+
+        def work():
+            try:
+                payload = json.dumps({"uid": uid, "characterId": cid, "setMode": "any", "minEr": 100, "allowEquipped": True, "buffs": []}).encode("utf8")
+                req = urllib.request.Request(f"{self.api_base}optimize", data=payload, method="POST", headers={"Content-Type": "application/json"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    self.opt_results[cid] = json.load(resp)
+            except Exception as err:
+                self.opt_results[cid] = {"error": str(err)}
+            finally:
+                self.opt_busy = False
+                self.akasha_rev += 1
+
+        threading.Thread(target=work, daemon=True).start()
+
     def _set_uid_focus(self, editing):
         self.uid_editing = bool(editing)
         user32 = ctypes.windll.user32
@@ -414,8 +440,11 @@ class Menu:
         self.settings = dict(settings)
         if not self.uid_text and not self.uid_editing and self.settings.get("akashaUid"):
             self.uid_text = str(self.settings["akashaUid"])
+        chars = (self.akasha_data or {}).get("characters") or []
+        cur_cid = chars[max(0, min(self.akasha_char, len(chars) - 1))].get("id") if chars else None
+        opt_res = self.opt_results.get(cur_cid)
         state = (json.dumps(self.settings, sort_keys=True, default=str), self.page, self.capturing, self.warning, self.face_page, scale,
-                 bubble.faces_ready[0], self.uid_text, self.uid_editing, self.akasha_char, self.akasha_status, self.akasha_rev, self.fast_scan)
+                 bubble.faces_ready[0], self.uid_text, self.uid_editing, self.akasha_char, self.akasha_status, self.akasha_rev, self.fast_scan, self.opt_busy)
         if state != self.drawn:
             self.drawn = state
             if self.page == "keys":
@@ -424,7 +453,8 @@ class Menu:
                 (image, hits), self.face_page = panels.render_faces(self.settings, self.face_page, self.face, scale)
             elif self.page == "builds":
                 image, hits = panels.render_builds(self.settings, self.akasha_data, self.akasha_char, self.uid_text,
-                                                   self.uid_editing, self.akasha_status, scale, fast_scan=self.fast_scan)
+                                                   self.uid_editing, self.akasha_status, scale,
+                                                   fast_scan=self.fast_scan, opt_result=opt_res, opt_busy=self.opt_busy)
             else:
                 image, hits = panels.render_menu(self.settings, scale, self.face)
             self.window.set(image, hits)
@@ -487,8 +517,15 @@ class Menu:
         elif kind == "fast_scan":
             self.fast_scan = not self.fast_scan
             self.send("POST", "inventory/fastscan", {"active": self.fast_scan})
-            self.akasha_status = tr("AÇIK: Çantada (B) +20 parçalara tıkla geç!") if self.fast_scan else tr("Çanta kaydı durduruldu.")
-            self.akasha_rev += 1
+            if self.fast_scan:
+                # Immediately close the center menu so the Bag (B) is 100% unobstructed; top-center pill handles Stop!
+                self.send("POST", "overlay/menu", {"open": False})
+                self.hide()
+            else:
+                self.akasha_status = tr("Çanta kaydı durduruldu.")
+                self.akasha_rev += 1
+        elif kind == "run_opt":
+            self.run_optimize()
         elif kind == "char_pick":
             self.akasha_char = int(action[1])
         elif kind == "char_step":
@@ -1478,6 +1515,8 @@ class Overlay:
         self.filter_panel = FilterPanel(self.badges, self.send)
         self.artifact_layer = LayeredWindow(click_through=True)
         self.artifact_drawn = None
+        self.fast_pill = PanelWindow(self.fast_pill_act, focusable=False)
+        self.fast_pill_drawn = None
         self.photo_index = {}  # card id: which of its photos is shown
         self.card_shown = None  # (card id, photo count, scale, video id or None) of the card on screen
         self.big_card_rect = None  # window-relative (x0, y0, x1, y1) of open big-map card so pins never overlap it
@@ -1516,6 +1555,13 @@ class Overlay:
     def apply_alpha(self, alpha):
         self.alpha = alpha
 
+    def fast_pill_act(self, action, button):
+        if action and action[0] == "fast_stop":
+            self.menu.fast_scan = False
+            self.send("POST", "inventory/fastscan", {"active": False})
+            self.fast_pill.hide()
+            self.fast_pill_drawn = None
+
     def apply_share(self, shared):
         if shared != self.shared:
             self.shared = shared
@@ -1527,6 +1573,7 @@ class Overlay:
             self.filter_panel.tab.layer.set_shared(shared)
             self.filter_panel.panel.layer.set_shared(shared)
             self.artifact_layer.set_shared(shared)
+            self.fast_pill.layer.set_shared(shared)
 
     def draw(self, view, here):
         region = view["region"]
@@ -1878,30 +1925,48 @@ class Overlay:
                 self.menu.poll_key()
             else:
                 self.menu.hide()
+            fs = view.get("fastScan") if view else None
+            self.menu.fast_scan = bool(fs and fs.get("active"))
+            if fs and fs.get("active") and view.get("client"):
+                self.apply_share(view.get("share", False))
+                scale = view.get("scale", 1.0)
+                fkey = (fs.get("saved"), fs.get("dupes"), fs.get("queued"), round(scale, 3), self.language)
+                if fkey != self.fast_pill_drawn:
+                    self.fast_pill_drawn = fkey
+                    img, hits = panels.render_fast_pill(fs, scale)
+                    self.fast_pill.set(img, hits)
+                cl = view["client"]
+                pw, _ = self.fast_pill.size
+                self.fast_pill.show(cl[0] + (cl[2] - pw) // 2, cl[1] + int(10 * scale))
+            else:
+                self.fast_pill.hide()
+                self.fast_pill_drawn = None
+
             art = view.get("artifact") if (view and not big) else None
-            if art and view.get("client"):
+            if art and not art.get("fastScan") and view.get("client"):
                 self.apply_share(view.get("share", False))
                 scale = view.get("scale", 1.0)
                 cmp_d = art.get("compare") or {}
-                fs_d = art.get("fastScan") or {}
+                bf_d = art.get("bestFor") or {}
                 key = (art.get("cv"), art.get("rvUseful"), art.get("level"), art.get("tierId"),
                        cmp_d.get("deltaRv"), cmp_d.get("deltaCv"), (art.get("best") or {}).get("rv"),
-                       fs_d.get("captured"), fs_d.get("saved"), fs_d.get("queued"), fs_d.get("lastName"),
+                       bf_d.get("character"), bf_d.get("deltaRv"),
                        tuple(art.get("rect") or ()), round(scale, 3))
                 if key != self.artifact_drawn:
                     self.artifact_drawn = key
                     img = panels.render_artifact_card(art, scale)
-                    pixels = np.asarray(img, dtype=np.uint16)
-                    pixels[:, :, :3] = pixels[:, :, :3] * pixels[:, :, 3:] // 255
-                    bgra = pixels[:, :, [2, 1, 0, 3]].astype(np.uint8)
-                    rect = art["rect"]
-                    cl = view["client"]
-                    ax = max(cl[0] + 12, rect[0] - bgra.shape[1] - int(12 * scale))
-                    ay = max(cl[1] + 12, min(rect[1], cl[1] + cl[3] - bgra.shape[0] - 12))
-                    frame = self.artifact_layer.canvas(bgra.shape[1], bgra.shape[0])
-                    frame[:] = bgra
-                    self.artifact_layer.present(ax, ay, 100)
-                    self.artifact_layer.raise_()
+                    if img is not None:
+                        pixels = np.asarray(img, dtype=np.uint16)
+                        pixels[:, :, :3] = pixels[:, :, :3] * pixels[:, :, 3:] // 255
+                        bgra = pixels[:, :, [2, 1, 0, 3]].astype(np.uint8)
+                        rect = art["rect"]
+                        cl = view["client"]
+                        ax = max(cl[0] + 12, rect[0] - bgra.shape[1] - int(12 * scale))
+                        ay = max(cl[1] + 12, min(rect[1], cl[1] + cl[3] - bgra.shape[0] - 12))
+                        frame = self.artifact_layer.canvas(bgra.shape[1], bgra.shape[0])
+                        frame[:] = bgra
+                        self.artifact_layer.present(ax, ay, 100)
+                        self.artifact_layer.raise_()
             else:
                 self.artifact_layer.hide()
                 self.artifact_drawn = None

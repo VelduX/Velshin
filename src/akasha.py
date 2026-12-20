@@ -702,7 +702,14 @@ def fetch_uid(uid, force=False):
                 }
             elif itype == "ITEM_RELIQUARY":
                 slot_id, slot_label = SLOT_NAMES.get(flat.get("equipType", ""), ("other", "Artifact"))
+                a_icon = flat.get("icon", "")
                 set_name = loc.get(str(flat.get("setNameTextMapHash", ""))) or ""
+                if not set_name and a_icon:
+                    try:
+                        import optimizer as _opt
+                        set_name = _opt.canonical_set_name("", a_icon)
+                    except Exception:
+                        pass
                 if set_name:
                     set_counts[set_name] = set_counts.get(set_name, 0) + 1
                 main = flat.get("reliquaryMainstat") or {}
@@ -712,7 +719,6 @@ def fetch_uid(uid, force=False):
                 art_lvl = max(0, int(((eq.get("reliquary") or {}).get("level", 21)) - 1))
                 art_rarity = int(flat.get("rankLevel", 5))
                 scored = score_artifact(subs, rarity=art_rarity, level=art_lvl, useful_props=useful_props, main_prop=main_prop)
-                a_icon = flat.get("icon", "")
                 artifacts.append({
                     "slot": slot_id,
                     "slotLabel": slot_label,

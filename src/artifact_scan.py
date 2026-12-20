@@ -95,11 +95,12 @@ _STAT_PATTERNS = [
     ("FIGHT_PROP_CRITICAL_HURT", re.compile(r"(?:crit\s*dmg|cr1t\s*dmg|kritik\s*hasar)", re.I)),
     ("FIGHT_PROP_CHARGE_EFFICIENCY", re.compile(r"(?:energy\s*rech|enerji\s*y[uü]k)", re.I)),
     ("FIGHT_PROP_ELEMENT_MASTERY", re.compile(r"(?:elemental\s*mast|element\s*ustal)", re.I)),
-    ("ATK_ANY", re.compile(r"\b(?:atk|saldiri)\b", re.I)),
-    ("HP_ANY", re.compile(r"\b(?:hp|can)\b", re.I)),
-    ("DEF_ANY", re.compile(r"\b(?:def|savunma)\b", re.I)),
+    ("ATK_ANY", re.compile(r"(?:^|[^a-z])(?:atk|sald[i1l]r[i1l]?)(?![a-z])", re.I)),
+    ("HP_ANY", re.compile(r"(?:^|[^a-z])(?:hp|can)(?![a-z])", re.I)),
+    ("DEF_ANY", re.compile(r"(?:^|[^a-z])(?:def|savunma)(?![a-z])", re.I)),
 ]
-_NUM_RE = re.compile(r"[+]?\s*(\d+(?:[.,]\d+)?)\s*(%?)")
+# Matches both leading '%' (Turkish: +%9,3 / %46,6) and trailing '%' (English: +9.3% / 46.6%)
+_NUM_RE = re.compile(r"[+]?\s*(%?)\s*(\d+(?:[.,]\d+)?)\s*(%?)")
 _LVL_RE = re.compile(r"^\s*\+\s*(\d{1,2})\b")
 _PCT_FIX_RE = re.compile(r"(?:[0oO°]\s*/\s*[0oO])")
 
@@ -141,6 +142,17 @@ def _ascii_fold(text):
     )
 
 
+def _parse_number(num_str, has_pct):
+    """Parses both English ('4,780', '46.6%') and Turkish ('4.780', '%46,6') numbers cleanly."""
+    s = num_str.strip()
+    # Thousands separator: exactly 3 digits after '.' or ',' with no '%' (e.g. '4.780' or '4,780')
+    if not has_pct and re.match(r"^\d{1,2}[.,]\d{3}$", s):
+        return float(s.replace(".", "").replace(",", "")), False
+    has_dec = ("." in s) or ("," in s)
+    val = float(s.replace(",", "."))
+    return val, (has_pct or has_dec)
+
+
 def parse_header_and_set(header_lines, body_lines, rarity=5, level=20):
     """Extracts (slot, main_prop, main_val, set_name) from header + body OCR lines."""
     slot = None
@@ -166,13 +178,21 @@ def parse_header_and_set(header_lines, body_lines, rarity=5, level=20):
                         main_prop = prop_key
                         break
         if main_val is None:
-            nums = _NUM_RE.findall(t.replace(",", ""))
+            nums = _NUM_RE.findall(t)
             if nums:
-                num_s, pct = nums[-1]
+                pct_pre, num_s, pct_post = nums[-1]
+                has_pct = bool(pct_pre or pct_post)
                 try:
-                    v = float(num_s)
+                    v, is_pct = _parse_number(num_s, has_pct)
+                    # Fix dropped decimal comma/dot on percent main stats (e.g. 466 -> 46.6, 622 -> 62.2, 518 -> 51.8)
+                    if has_pct and 100.0 <= v <= 700.0:
+                        v = round(v / 10.0, 1)
+                        is_pct = True
+                    elif not has_pct and v in (466.0, 622.0, 583.0, 518.0, 311.0 if slot == "circlet" else -1.0):
+                        v = round(v / 10.0, 1)
+                        is_pct = True
                     if v >= 4.0:
-                        main_val = (v, pct == "%" or "." in num_s)
+                        main_val = (v, is_pct)
                 except ValueError:
                     pass
 
@@ -182,7 +202,7 @@ def parse_header_and_set(header_lines, body_lines, rarity=5, level=20):
         if main_prop == "HP_ANY":
             main_prop = "FIGHT_PROP_HP" if (slot == "flower" or (main_val and main_val[0] > 200 and not is_pct)) else "FIGHT_PROP_HP_PERCENT"
         elif main_prop == "ATK_ANY":
-            main_prop = "FIGHT_PROP_ATTACK" if (slot == "plume" or (main_val and not is_pct and main_val[0] > 40)) else "FIGHT_PROP_ATTACK_PERCENT"
+            main_prop = "FIGHT_PROP_ATTACK" if (slot == "plume" or (main_val and not is_pct and main_val[0] > 70)) else "FIGHT_PROP_ATTACK_PERCENT"
         else:
             main_prop = "FIGHT_PROP_DEFENSE_PERCENT"
     if slot == "flower" and not main_prop:
@@ -202,24 +222,29 @@ def parse_header_and_set(header_lines, body_lines, rarity=5, level=20):
         elif main_prop == "FIGHT_PROP_CHARGE_EFFICIENCY":
             slot = "sands"
     val_num = main_val[0] if main_val else (optimizer.estimate_main_val(main_prop, rarity, level) if main_prop else 0.0)
-    if main_prop and (val_num <= 0 or val_num > 6000):
-        val_num = optimizer.estimate_main_val(main_prop, rarity, level)
+    if main_prop:
+        if main_prop == "FIGHT_PROP_HP" and val_num < 100:
+            val_num = optimizer.estimate_main_val(main_prop, rarity, level)
+        elif main_prop not in ("FIGHT_PROP_HP", "FIGHT_PROP_ATTACK", "FIGHT_PROP_ELEMENT_MASTERY") and val_num > 80:
+            val_num = round(val_num / 10.0, 1) if 80 < val_num <= 700 else optimizer.estimate_main_val(main_prop, rarity, level)
+        elif val_num <= 0 or val_num > 6000:
+            val_num = optimizer.estimate_main_val(main_prop, rarity, level)
 
-    # Extract set name from the line right after the substats (usually ends with ':' or matches known set)
+    # Extract set name from the line right after the substats and canonicalize TR -> EN
     set_name = ""
     for raw in body_lines:
         t = _norm_ocr(raw)
         if not t:
             continue
-        low = re.sub(r"[^a-z0-9' ]+", " ", t.lower()).strip()
-        for k in _KNOWN_SETS_LOWER:
-            if k in low or (len(low) >= 8 and low in k):
-                set_name = _KNOWN_SETS_LOWER[k]
-                break
-        if set_name:
+        cand = t[:-1].strip() if t.endswith(":") else t
+        if re.search(r"(?:2[-\s]*piece|4[-\s]*piece|2\s*par|4\s*par)", cand, re.I):
+            continue
+        canon = optimizer.canonical_set_name(cand)
+        if canon and (canon.lower() in optimizer.SET_BONUSES or canon != cand):
+            set_name = canon
             break
-        if t.endswith(":") and not re.search(r"(?:2[-\s]*piece|4[-\s]*piece|2\s*par|4\s*par)", t, re.I) and len(t) >= 6:
-            set_name = t[:-1].strip()
+        if t.endswith(":") and len(cand) >= 6:
+            set_name = canon or cand
     return slot, main_prop, round(float(val_num), 1), set_name
 
 
@@ -307,17 +332,17 @@ def find_artifact_cards(shot_bgr, win_w, win_h):
         return []
     b, g, r = cv2.split(shot_bgr)
     diff_rb = r.astype(np.int16) - b.astype(np.int16)
-    cream = ((r >= 200) & (r <= 250) & (g >= 190) & (g <= 245) & (b >= 172) & (b <= 235)
-             & (diff_rb >= 6) & (diff_rb <= 44)).astype(np.uint8)
-    if cream.mean() < 0.05:
+    cream = ((r >= 192) & (r <= 252) & (g >= 182) & (g <= 248) & (b >= 164) & (b <= 238)
+             & (diff_rb >= 4) & (diff_rb <= 48)).astype(np.uint8)
+    if cream.mean() < 0.016:
         return []
     kernel = np.ones((11, 11), np.uint8)
     closed = cv2.morphologyEx(cream, cv2.MORPH_CLOSE, kernel)
     num, _, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=4)
     if num <= 1:
         return []
-    min_cw, max_cw = win_w * 0.145, win_w * 0.31
-    min_ch, max_ch = win_h * 0.145, win_h * 0.64
+    min_cw, max_cw = win_w * 0.115, win_w * 0.32
+    min_ch, max_ch = win_h * 0.105, win_h * 0.68
     found = []
     for i in range(1, num):
         cx, cy, cw, ch, area = stats[i]
@@ -396,21 +421,26 @@ def parse_artifact_lines(lines):
         nums = _NUM_RE.findall(text[match_end:]) or _NUM_RE.findall(text)
         if not nums:
             continue
-        num_str, pct = nums[0]
+        pct_pre, num_str, pct_post = nums[0]
+        has_pct = bool(pct_pre or pct_post)
         try:
-            val = float(num_str.replace(",", "."))
+            val, is_pct = _parse_number(num_str, has_pct)
         except ValueError:
             continue
-        # Resolve flat vs percent for ATK / HP / DEF
+        # Resolve flat vs percent for ATK / HP / DEF (handles Turkish leading '%', e.g. '+%9,3' or '+%93')
         if matched_key == "ATK_ANY":
-            prop = "FIGHT_PROP_ATTACK_PERCENT" if (pct == "%" or ("." in num_str or "," in num_str)) else "FIGHT_PROP_ATTACK"
+            prop = "FIGHT_PROP_ATTACK_PERCENT" if is_pct else "FIGHT_PROP_ATTACK"
         elif matched_key == "HP_ANY":
-            prop = "FIGHT_PROP_HP_PERCENT" if (pct == "%" or ("." in num_str or "," in num_str)) else "FIGHT_PROP_HP"
+            prop = "FIGHT_PROP_HP_PERCENT" if is_pct else "FIGHT_PROP_HP"
         elif matched_key == "DEF_ANY":
-            prop = "FIGHT_PROP_DEFENSE_PERCENT" if (pct == "%" or ("." in num_str or "," in num_str)) else "FIGHT_PROP_DEFENSE"
+            prop = "FIGHT_PROP_DEFENSE_PERCENT" if is_pct else "FIGHT_PROP_DEFENSE"
         else:
             prop = matched_key
         lo, hi = SUBSTAT_BOUNDS.get(prop, (0, 0))
+        # Fix dropped decimal separator on percent stats (e.g. +%93 -> 9.3, +%146 -> 14.6, +%202 -> 20.2)
+        if (is_pct or prop in ("FIGHT_PROP_CRITICAL", "FIGHT_PROP_CRITICAL_HURT", "FIGHT_PROP_CHARGE_EFFICIENCY")) and val > hi:
+            if lo <= round(val / 10.0, 1) <= hi:
+                val = round(val / 10.0, 1)
         if not (lo <= val <= hi) or prop in seen_props:
             continue
         seen_props.add(prop)
@@ -456,10 +486,14 @@ class ArtifactScanner:
         self.fast_stats = {"active": False, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
         self._fast_worker = None
         self._fast_dirty = 0
+        self._fast_prev_digest = None
+        self._fast_seen_digests = []
 
     def start_fast_scan(self):
         self.fast_active = True
         self.last_digest = None
+        self._fast_prev_digest = None
+        self._fast_seen_digests = []
         self.fast_stats = {"active": True, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
         if self._fast_worker is None or not self._fast_worker.is_alive():
             self._fast_worker = threading.Thread(target=self._drain_fast_queue, daemon=True)
@@ -523,28 +557,31 @@ class ArtifactScanner:
     def crop_region(self, client):
         left, top, width, height = client
         return {
-            "left": left + int(width * 0.42),
-            "top": top + int(height * 0.08),
-            "width": int(width * 0.56),
-            "height": int(height * 0.80),
+            "left": left + int(width * 0.34),
+            "top": top + int(height * 0.06),
+            "width": int(width * 0.65),
+            "height": int(height * 0.88),
         }
 
     def clear(self):
         self.last_digest = None
         self.last_result = None
         self.session_best = None
+        self._fast_prev_digest = None
 
     def _ocr_body_lines(self, body):
         gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY)
-        pill_h = max(int(gray.shape[0] * 0.24), 24)
-        pill_w = max(int(gray.shape[1] * 0.30), 60)
-        pill = gray[:pill_h, :pill_w]
-        if (pill < 95).mean() > 0.08:
-            ys, xs = np.nonzero(pill < 110)
-            if len(xs) > 16:
+        # Safely invert ONLY the compact dark '+20' badge in top-left (never stretching down into Substat Line 1!)
+        pill_h = max(int(gray.shape[0] * 0.13), 18)
+        pill_w = max(int(gray.shape[1] * 0.24), 48)
+        roi = (gray[:pill_h, :pill_w] < 95).astype(np.uint8)
+        num, _, stats, _ = cv2.connectedComponentsWithStats(roi, connectivity=4)
+        for i in range(1, num):
+            x0, y0, cw, ch, area = stats[i]
+            if cw >= 18 and 10 <= ch <= pill_h * 0.85 and (cw / max(ch, 1)) >= 1.2 and (area / max(cw * ch, 1)) >= 0.45:
                 gray = gray.copy()
-                y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
-                gray[y0:y1, x0:x1] = 255 - gray[y0:y1, x0:x1]
+                gray[y0:y0 + ch, x0:x0 + cw] = 255 - gray[y0:y0 + ch, x0:x0 + cw]
+                break
         up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
         return self.ocr.recognize(up)
 
@@ -554,7 +591,7 @@ class ArtifactScanner:
         up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
         return self.ocr.recognize(up)
 
-    def _ocr_card(self, shot, card):
+    def _ocr_card(self, shot, card, with_owner=False):
         cx, cy, cw, ch, rarity = card
         sub_h = max(int(ch * 0.68), 105)
         body = shot[cy:cy + sub_h, cx:cx + cw]
@@ -566,7 +603,15 @@ class ArtifactScanner:
             return None
         level, substats = parsed
         scored = akasha.score_artifact(substats, rarity=rarity, level=level)
-        return {"rarity": rarity, "level": level, **scored}
+        best_for = None
+        if with_owner:
+            hdr_h = max(int(ch * 0.42), 90)
+            hdr_y0 = max(0, cy - hdr_h)
+            header_crop = shot[hdr_y0:cy, cx:cx + int(cw * 0.72)]
+            hdr_lines = self._ocr_header_lines(header_crop) if header_crop.size else []
+            slot, main_prop, _, _ = parse_header_and_set(hdr_lines, lines, rarity=rarity, level=level)
+            best_for = optimizer.suggest_best_owner(slot, main_prop, substats, rarity=rarity, level=level)
+        return {"rarity": rarity, "level": level, "bestFor": best_for, **scored}
 
     def scan(self, screen, client, now=None):
         """Returns scored artifact dict (or fast-scan status pill during 15s burst capture), or None."""
@@ -596,13 +641,27 @@ class ArtifactScanner:
             and float(np.abs(combo_digest.astype(np.int16) - self.last_digest.astype(np.int16)).mean()) < 2.2
         )
 
-        # 15-second Passive Speed-Click Fast Bag Scan Mode: enqueue card crop in ~2 ms with ZERO OCR blocking!
+        # 15-second Passive Speed-Click Fast Bag Scan Mode: wait 1 tick for fade-in settle, dedupe against recent 40 cards!
         if self.fast_active:
             primary_card = cards[-1]
             cx, cy, cw, ch, rarity = primary_card
             screen_rect = [reg["left"] + cx, reg["top"] + cy, cw, ch]
-            if not same_card:
+            settled = (
+                self._fast_prev_digest is not None
+                and self._fast_prev_digest.shape == combo_digest.shape
+                and float(np.abs(combo_digest.astype(np.int16) - self._fast_prev_digest.astype(np.int16)).mean()) < 1.8
+            )
+            self._fast_prev_digest = combo_digest
+            already_seen = any(
+                d.shape == combo_digest.shape
+                and float(np.abs(combo_digest.astype(np.int16) - d.astype(np.int16)).mean()) < 3.6
+                for d in self._fast_seen_digests
+            )
+            if settled and not same_card and not already_seen:
                 self.last_digest = combo_digest
+                self._fast_seen_digests.append(combo_digest)
+                if len(self._fast_seen_digests) > 40:
+                    self._fast_seen_digests.pop(0)
                 hdr_h = max(int(ch * 0.42), 90)
                 hdr_y0 = max(0, cy - hdr_h)
                 header_crop = shot[hdr_y0:cy, cx:cx + int(cw * 0.72)].copy()
@@ -623,11 +682,11 @@ class ArtifactScanner:
             self.last_seen = now
             return self.last_result
         primary_card = cards[-1]
-        primary = self._ocr_card(shot, primary_card)
+        primary = self._ocr_card(shot, primary_card, with_owner=True)
         if primary is None:
             if len(cards) > 1:
                 primary_card = cards[0]
-                primary = self._ocr_card(shot, primary_card)
+                primary = self._ocr_card(shot, primary_card, with_owner=True)
             if primary is None:
                 self.last_digest = combo_digest
                 self.last_result = None
