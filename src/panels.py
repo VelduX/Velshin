@@ -168,6 +168,7 @@ def menu_rows(settings):
         ("switch", "Oyun içi katman", "overlayOn"),
         ("switch", "Büyük haritada", "overlayBig"),
         ("switch", "Kaydırırken gizle", "overlayBigStill"),
+        ("switch", "Artifact CV / RV%", "overlayArtifact"),
         ("switch", "Yayında göster", "share"),
         ("section", "Minimapte"),
         ("switch", "Sandıklar", "overlayChest"),
@@ -291,9 +292,10 @@ def render_menu(settings, scale, face):
     footer = height - MENU_FOOTER
     painter.draw.line((*painter.at(MENU_PAD, footer), *painter.at(width - MENU_PAD, footer)), fill=LINE, width=max(painter.px(1), 1))
     middle = footer + MENU_FOOTER / 2
-    painter.button((MENU_PAD, middle - 16, MENU_PAD + 168, middle + 16), tr("Tuş atamaları"), ("keys",), glyph=ICON_KEYS)
-    painter.button((MENU_PAD + 180, middle - 16, MENU_PAD + 348, middle + 16), tr("Yeniden başlat"), ("restart",), glyph=ICON_RESTART)
-    painter.text(width - MENU_PAD, middle, tr("Ayarlar web sayfasıyla ortak"), "regular", 11.5, SOFT, "rm")
+    painter.button((MENU_PAD, middle - 16, MENU_PAD + 158, middle + 16), tr("Builds / Akasha"), ("builds",), primary=True)
+    painter.button((MENU_PAD + 168, middle - 16, MENU_PAD + 324, middle + 16), tr("Tuş atamaları"), ("keys",), glyph=ICON_KEYS)
+    painter.button((MENU_PAD + 334, middle - 16, MENU_PAD + 486, middle + 16), tr("Yeniden başlat"), ("restart",), glyph=ICON_RESTART)
+    painter.text(width - MENU_PAD, middle, tr("Ayarlar web sayfasıyla ortak"), "regular", 11, SOFT, "rm")
     return painter.done()
 
 
@@ -541,3 +543,199 @@ def render_artifact_card(art, scale):
         painter.text(pad, y + 25, f"Avg {pot.get('avgCv', 0):.1f} CV · Max {pot.get('maxCv', 0):.1f} CV", "regular", 11, SOFT)
     image, _ = painter.done()
     return image
+
+
+def _rank_colors(top_pct):
+    if top_pct <= 1.5:
+        return (126, 232, 255, 255), (24, 62, 74, 235)
+    if top_pct <= 6.0:
+        return (245, 214, 139, 255), (72, 56, 24, 235)
+    if top_pct <= 20.0:
+        return (212, 168, 255, 255), (56, 38, 78, 235)
+    return (195, 202, 214, 255), (46, 52, 64, 235)
+
+
+def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status_msg, scale):
+    """In-game Builds & Akasha page with direct UID input, Akasha Top %, artifact CV/RV% & weapon comparator."""
+    width = MENU_PAD * 2 + MENU_COLUMN * 2 + MENU_GAP
+    height = 570
+    pad = MENU_PAD
+    painter = Painter(width, height, scale)
+    painter.body()
+    subtitle = tr("UID kutusuna tıkla ve yaz (veya Yapıştır) · Enter: Çek · Esc: İptal") if uid_editing else tr("Enka.Network + Akasha.cv · Sadece herkese açık UID okunur")
+    header(painter, width, tr("Builds / Akasha"), subtitle, back=True)
+
+    # Row 1: UID input box + Paste + Fetch + Refresh
+    bar_y = MENU_HEADER + 12
+    bar_h = 34
+    uid_box = (pad, bar_y, pad + 260, bar_y + bar_h)
+    uid_fill = (42, 48, 60, 255) if uid_editing else (38, 43, 54, 245)
+    uid_edge = GOLD if uid_editing else BUTTON_EDGE
+    painter.draw.rounded_rectangle(painter.box(*uid_box), painter.px(9), fill=uid_fill, outline=uid_edge, width=max(painter.px(1.5 if uid_editing else 1), 1))
+    shown_uid = (uid_text + ("|" if uid_editing else "")) if (uid_text or uid_editing) else tr("Genshin UID gir…")
+    painter.text(uid_box[0] + 12, bar_y + bar_h / 2, shown_uid, "semi" if uid_text else "regular", 13.5, TEXT if (uid_text or uid_editing) else SOFT)
+    painter.hit(*uid_box, ("uid_edit",))
+
+    paste_box = (uid_box[2] + 8, bar_y, uid_box[2] + 92, bar_y + bar_h)
+    painter.button(paste_box, tr("Yapıştır"), ("uid_paste",))
+    fetch_box = (paste_box[2] + 8, bar_y, paste_box[2] + 84, bar_y + bar_h)
+    painter.button(fetch_box, tr("Çek"), ("uid_fetch",), primary=True)
+    ref_box = (fetch_box[2] + 8, bar_y, fetch_box[2] + 44, bar_y + bar_h)
+    painter.button(ref_box, "↻", ("uid_refresh",))
+
+    # Player summary / status on right of UID bar
+    status_x = ref_box[2] + 14
+    max_status_w = width - pad - status_x
+    if status_msg:
+        painter.text(status_x, bar_y + bar_h / 2, painter.fit(status_msg, "regular", 11.5, max_status_w), "regular", 11.5, GOLD)
+    elif akasha_data and akasha_data.get("player"):
+        pl = akasha_data["player"]
+        p_txt = f"{pl.get('nickname', '')} · AR {pl.get('ar', '')}" + (f" · Abyss {pl['abyss']}" if pl.get("abyss") else "")
+        painter.text(status_x, bar_y + bar_h / 2, painter.fit(p_txt, "semi", 12, max_status_w), "semi", 12, TEXT)
+
+    chars = (akasha_data or {}).get("characters") or []
+    if not chars:
+        msg = status_msg or tr("Başlamak için yukarıya 9-10 haneli Genshin UID'ni gir veya Yapıştır'a tıkla.")
+        painter.text(width / 2, height / 2 - 12, tr("Akasha & Build Analizi"), "bold", 16, GOLD, "mm")
+        painter.text(width / 2, height / 2 + 16, painter.fit(msg, "regular", 13, width - pad * 4), "regular", 13, SOFT, "mm")
+        painter.text(width / 2, height / 2 + 42, tr("Oyunda Profil > Karakter Vitrini > Detayları Göster açık olmalıdır."), "regular", 11.5, SOFT, "mm")
+        return painter.done()
+
+    # Row 2: Character selector strip (horizontal pills)
+    char_idx = max(0, min(char_idx, len(chars) - 1))
+    strip_y = bar_y + bar_h + 10
+    strip_h = 30
+    gap = 6
+    max_pills = min(len(chars), 6)
+    page_start = max(0, min(char_idx - max_pills + 1, len(chars) - max_pills)) if char_idx >= max_pills else 0
+    visible_chars = chars[page_start:page_start + max_pills]
+    nav_w = 24 if len(chars) > max_pills else 0
+    avail_w = width - pad * 2 - (nav_w * 2 + 8 if nav_w else 0)
+    pill_w = (avail_w - gap * (max_pills - 1)) / max(max_pills, 1)
+    cx = pad + (nav_w + 4 if nav_w else 0)
+    if nav_w:
+        if page_start > 0:
+            painter.button((pad, strip_y, pad + nav_w, strip_y + strip_h), "<", ("char_step", -1))
+        if page_start + max_pills < len(chars):
+            painter.button((width - pad - nav_w, strip_y, width - pad, strip_y + strip_h), ">", ("char_step", 1))
+    for i, c in enumerate(visible_chars):
+        real_i = page_start + i
+        active = real_i == char_idx
+        bx = (cx + i * (pill_w + gap), strip_y, cx + i * (pill_w + gap) + pill_w, strip_y + strip_h)
+        painter.draw.rounded_rectangle(painter.box(*bx), painter.px(9), fill=CREAM if active else BUTTON, outline=GOLD if active else BUTTON_EDGE, width=max(painter.px(1), 1))
+        ak_c = c.get("akasha")
+        short_tag = f" {ak_c['topPct']:.0f}%" if ak_c else f" {c.get('totalCv', 0):.0f}"
+        label = painter.fit(c.get("name", "") + short_tag, "semi", 11.5, pill_w - 10)
+        painter.text((bx[0] + bx[2]) / 2, strip_y + strip_h / 2, label, "semi", 11.5, DARK if active else TEXT, "mm")
+        painter.hit(*bx, ("char_pick", real_i))
+
+    # Row 3: 2-Column Character Details
+    ch = chars[char_idx]
+    body_y = strip_y + strip_h + 12
+    painter.draw.line((*painter.at(pad, body_y), *painter.at(width - pad, body_y)), fill=LINE, width=max(painter.px(1), 1))
+    body_y += 10
+
+    left_x0, left_x1 = pad, pad + MENU_COLUMN + 18
+    right_x0, right_x1 = left_x1 + 22, width - pad
+    painter.draw.line((*painter.at(left_x1 + 11, body_y), *painter.at(left_x1 + 11, height - pad)), fill=LINE, width=max(painter.px(1), 1))
+
+    # --- LEFT COLUMN: Character Hero + Stats + 5 Artifacts ---
+    y = body_y
+    st = ch.get("stats") or {}
+    wep = ch.get("weapon") or {}
+    title_s = f"{ch.get('name', '')}  Lv.{ch.get('level', 90)} C{ch.get('constellation', 0)}"
+    painter.text(left_x0, y + 10, painter.fit(title_s, "bold", 15, left_x1 - left_x0 - 115), "bold", 15, TEXT)
+    ak = ch.get("akasha")
+    if ak:
+        rfg, rbg = _rank_colors(ak["topPct"])
+        rtxt = f"Top {ak['topPct']}%"
+        rw = painter.width_of(rtxt, "bold", 11) + 14
+        painter.draw.rounded_rectangle(painter.box(left_x1 - rw, y + 1, left_x1, y + 20), painter.px(8), fill=rbg)
+        painter.text(left_x1 - rw / 2, y + 10.5, rtxt, "bold", 11, rfg, "mm")
+    else:
+        painter.text(left_x1, y + 10, tr("Akasha yok"), "regular", 11, SOFT, "rm")
+    y += 26
+
+    wep_line = f"{wep.get('name', '')} R{wep.get('refinement', 1)}" + (f" · {', '.join(ch.get('sets') or [])}" if ch.get("sets") else "")
+    painter.text(left_x0, y + 7, painter.fit(wep_line, "regular", 11.5, left_x1 - left_x0), "regular", 11.5, GOLD)
+    y += 20
+
+    stat_line = f"CR {st.get('cr', 0)}% · CD {st.get('cd', 0)}% · ER {st.get('er', 0)}% · EM {st.get('em', 0)} · {ch.get('totalCv', 0)} CV · {ch.get('totalRv', 0)}% RV"
+    painter.text(left_x0, y + 7, painter.fit(stat_line, "semi", 11, left_x1 - left_x0), "semi", 11, TEXT)
+    y += 24
+
+    painter.text(left_x0, y + 6, tr("ARTIFACTS (CV · AKASHA RV%)"), "bold", 10, SECTION)
+    y += 18
+    for a in (ch.get("artifacts") or [])[:5]:
+        rh = 36
+        row_fill = (68, 42, 44, 210) if a.get("weakest") else (46, 52, 64, 180)
+        row_edge = (220, 110, 108, 200) if a.get("weakest") else LINE
+        painter.draw.rounded_rectangle(painter.box(left_x0, y, left_x1, y + rh), painter.px(8), fill=row_fill, outline=row_edge, width=max(painter.px(1), 1))
+        main_s = f"{a.get('slotLabel', '')} +{a.get('level', 20)} · {a.get('mainLabel', '')} {a.get('mainVal', 0)}{'%' if a.get('mainPct') else ''}"
+        painter.text(left_x0 + 9, y + 11, painter.fit(main_s, "semi", 11.5, left_x1 - left_x0 - 135), "semi", 11.5, TEXT)
+        tfg, _ = _ART_TIER_COLORS.get(a.get("tierId", "mid"), _ART_TIER_COLORS["mid"])
+        cv_rv = f"{a.get('cv', 0):.1f} CV · {a.get('rvUseful', 0)}%"
+        painter.text(left_x1 - 9, y + 11, cv_rv, "bold", 11.5, tfg, "rm")
+        subs_txt = "  ".join(f"{s['label']}+{s['value']}{'%' if s['pct'] else ''}" for s in (a.get("substats") or [])[:4])
+        sub_max_w = left_x1 - left_x0 - (88 if a.get("weakest") else 18)
+        painter.text(left_x0 + 9, y + 26, painter.fit(subs_txt, "regular", 10, sub_max_w), "regular", 10, SOFT)
+        if a.get("weakest"):
+            painter.text(left_x1 - 9, y + 26, tr("Önce değiştir"), "bold", 9.5, (255, 160, 156, 255), "rm")
+        y += rh + 5
+
+    # Actionable tip at bottom of left column
+    tips = ch.get("tips") or []
+    if tips:
+        y += 4
+        painter.text(left_x0, y + 8, painter.fit(tips[0].get("text", ""), "regular", 10.5, left_x1 - left_x0), "regular", 10.5, GOLD)
+        if len(tips) > 1 and y + 24 < height - pad:
+            painter.text(left_x0, y + 23, painter.fit(tips[1].get("text", ""), "regular", 10.5, left_x1 - left_x0), "regular", 10.5, SOFT)
+
+    # --- RIGHT COLUMN: Weapon Comparator + Main-Stat Swaps ---
+    ry = body_y
+    painter.text(right_x0, ry + 8, tr("HANGİ SİLAH DAHA İYİ?") + f" ({ch.get('scaling', 'ATK')})", "bold", 10.5, SECTION)
+    ry += 22
+    for w in (ch.get("weaponCompare") or [])[:7]:
+        rh = 26
+        is_eq = bool(w.get("equipped"))
+        if is_eq:
+            painter.draw.rounded_rectangle(painter.box(right_x0, ry, right_x1, ry + rh), painter.px(7), fill=(68, 60, 42, 220), outline=GOLD, width=max(painter.px(1), 1))
+        w_lbl = f"{w.get('name', '')} R{w.get('refinement', 1)}"
+        painter.text(right_x0 + 8, ry + rh / 2, painter.fit(w_lbl, "semi" if is_eq else "regular", 11.5, right_x1 - right_x0 - 82), "semi" if is_eq else "regular", 11.5, GOLD if is_eq else TEXT)
+        dv = float(w.get("deltaPct", 0.0))
+        if is_eq:
+            dtxt, dcol = tr("Takılı"), GOLD
+        elif dv > 0.05:
+            dtxt, dcol = f"+{dv:.1f}%", (104, 224, 184, 255)
+        elif dv < -0.05:
+            dtxt, dcol = f"{dv:.1f}%", (240, 138, 134, 255)
+        else:
+            dtxt, dcol = "0.0%", SOFT
+        painter.text(right_x1 - 8, ry + rh / 2, dtxt, "bold", 11.5, dcol, "rm")
+        ry += rh + 3
+
+    ry += 10
+    painter.draw.line((*painter.at(right_x0, ry), *painter.at(right_x1, ry)), fill=LINE, width=max(painter.px(1), 1))
+    ry += 10
+    painter.text(right_x0, ry + 6, tr("MAIN STAT KIYASLAYICI"), "bold", 10.5, SECTION)
+    ry += 20
+    swaps = ch.get("mainSwaps") or {}
+    for slot_key, slot_lbl in (("sands", "Sands"), ("goblet", "Goblet"), ("circlet", "Circlet")):
+        rows = swaps.get(slot_key) or []
+        if not rows:
+            continue
+        painter.text(right_x0, ry + 8, slot_lbl, "semi", 11, GOLD)
+        parts = []
+        for r in rows[:3]:
+            tag = tr("Takılı") if r["equipped"] else f"{r['deltaPct']:+.1f}%"
+            parts.append(f"{r['label']} ({tag})")
+        summary = "   ".join(parts)
+        painter.text(right_x0 + 54, ry + 8, painter.fit(summary, "regular", 10.5, right_x1 - right_x0 - 54), "regular", 10.5, TEXT)
+        ry += 24
+
+    if ak and ak.get("name"):
+        ry += 6
+        lb = f"Akasha: {ak['name']}" + (f" ({ak['variant']})" if ak.get("variant") else "") + f" · #{ak['rank']:,}/{ak['outOf']:,}"
+        painter.text(right_x0, min(ry + 8, height - pad - 8), painter.fit(lb, "regular", 10.5, right_x1 - right_x0), "regular", 10.5, SOFT)
+
+    return painter.done()

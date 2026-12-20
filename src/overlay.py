@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import tkinter
+import urllib.error
 import urllib.request
 from ctypes import wintypes
 from pathlib import Path
@@ -285,9 +286,13 @@ class Smoother:
 class Menu:
     """The in-game settings. Hold Alt in the game to get a cursor; the game keeps its focus."""
 
-    def __init__(self, send):
+    def __init__(self, send, api_base, root=None):
         self.send = send
-        self.window = PanelWindow(self.act)
+        self.api_base = api_base
+        self.root = root
+        self.window = PanelWindow(self.act, focusable=True)
+        self.window.layer.on_key = self.on_key
+        self.window.layer.wants_focus = lambda: self.uid_editing
         self.settings = None
         self.page = "main"
         self.capturing = None  # the key setting waiting for a key press
@@ -296,6 +301,92 @@ class Menu:
         self.face_page = 0
         self.faces = {}
         self.drawn = None
+        # In-game Builds & Akasha state
+        self.akasha_data = None
+        self.akasha_char = 0
+        self.uid_text = ""
+        self.uid_editing = False
+        self.akasha_status = ""
+        self.akasha_busy = False
+        self.akasha_rev = 0
+
+    def _restore_game_focus(self):
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        user32.FindWindowW.restype = wintypes.HWND
+        for title in ("Genshin Impact", "原神"):
+            game = user32.FindWindowW(None, title)
+            if game:
+                focus_window(game)
+                return
+
+    def _read_clipboard(self):
+        if not self.root:
+            return ""
+        try:
+            return str(self.root.clipboard_get() or "")
+        except Exception:
+            return ""
+
+    def fetch_akasha(self, uid, force=False):
+        clean = "".join(ch for ch in str(uid or "") if ch.isdigit())
+        if len(clean) < 9 or len(clean) > 10:
+            self.akasha_status = tr("9-10 haneli geçerli bir Genshin UID gir.")
+            self.akasha_rev += 1
+            return
+        if self.akasha_busy:
+            return
+        self.uid_text = clean
+        self.akasha_busy = True
+        self.akasha_status = tr("Enka & Akasha'dan çekiliyor…")
+        self.akasha_rev += 1
+
+        def work():
+            try:
+                url = f"{self.api_base}akasha?uid={clean}&force={1 if force else 0}"
+                with urllib.request.urlopen(url, timeout=18) as resp:
+                    body = json.load(resp)
+                self.akasha_data = body
+                self.akasha_char = 0
+                if body.get("showcaseHidden"):
+                    self.akasha_status = tr("Vitrin kapalı (oyunda Detayları Göster aç).")
+                else:
+                    self.akasha_status = ""
+            except urllib.error.HTTPError as err:
+                try:
+                    msg = json.loads(err.read().decode("utf8", errors="ignore")).get("error") or str(err)
+                except Exception:
+                    msg = str(err)
+                self.akasha_status = msg
+            except OSError as err:
+                self.akasha_status = str(err)
+            finally:
+                self.akasha_busy = False
+                self.akasha_rev += 1
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_key(self, vk):
+        if not self.uid_editing:
+            return
+        if vk == VK_ESCAPE:
+            self.uid_editing = False
+            self._restore_game_focus()
+        elif vk == 0x0D:  # Enter
+            self.uid_editing = False
+            self._restore_game_focus()
+            self.fetch_akasha(self.uid_text, force=False)
+        elif vk == 0x08:  # Backspace
+            self.uid_text = self.uid_text[:-1]
+        elif vk == 0x56 and (ctypes.windll.user32.GetAsyncKeyState(0x11) & 0x8000):  # Ctrl+V
+            digits = "".join(ch for ch in self._read_clipboard() if ch.isdigit())[:10]
+            if digits:
+                self.uid_text = digits
+        elif 0x30 <= vk <= 0x39 and len(self.uid_text) < 10:
+            self.uid_text += chr(vk)
+        elif 0x60 <= vk <= 0x69 and len(self.uid_text) < 10:
+            self.uid_text += chr(vk - 0x30)
+        self.akasha_rev += 1
 
     def face(self, icon, size):
         """A round character picture for the menu, or None while it downloads."""
@@ -308,14 +399,19 @@ class Menu:
 
     def show(self, settings, client, scale):
         self.settings = dict(settings)
+        if not self.uid_text and not self.uid_editing and self.settings.get("akashaUid"):
+            self.uid_text = str(self.settings["akashaUid"])
         state = (json.dumps(self.settings, sort_keys=True, default=str), self.page, self.capturing, self.warning, self.face_page, scale,
-                 bubble.faces_ready[0])
+                 bubble.faces_ready[0], self.uid_text, self.uid_editing, self.akasha_char, self.akasha_status, self.akasha_rev)
         if state != self.drawn:
             self.drawn = state
             if self.page == "keys":
                 image, hits = panels.render_keys(self.settings, KEY_ROWS, self.capturing, self.warning, scale)
             elif self.page == "faces":
                 (image, hits), self.face_page = panels.render_faces(self.settings, self.face_page, self.face, scale)
+            elif self.page == "builds":
+                image, hits = panels.render_builds(self.settings, self.akasha_data, self.akasha_char, self.uid_text,
+                                                   self.uid_editing, self.akasha_status, scale)
             else:
                 image, hits = panels.render_menu(self.settings, scale, self.face)
             self.window.set(image, hits)
@@ -323,6 +419,9 @@ class Menu:
         self.window.show(client[0] + (client[2] - width) // 2, client[1] + (client[3] - height) // 2)
 
     def hide(self):
+        if self.uid_editing:
+            self.uid_editing = False
+            self._restore_game_focus()
         self.window.hide()
         self.page, self.capturing, self.warning = "main", None, ""
 
@@ -332,10 +431,16 @@ class Menu:
         if button == "right":
             if self.capturing:
                 self.capturing = None
+            elif self.uid_editing:
+                self.uid_editing = False
+                self._restore_game_focus()
             elif kind == "pick":
                 self.send("POST", "route/pick", {"field": action[1], "step": -action[2]})
             return
         self.warning = ""
+        if self.uid_editing and kind != "uid_edit":
+            self.uid_editing = False
+            self._restore_game_focus()
         if kind == "toggle":
             key = action[1]
             value = ("off" if self.settings.get(key) == "ask" else "ask") if key == "autoChest" else not self.settings.get(key)
@@ -348,6 +453,33 @@ class Menu:
             self.send("POST", "route/pick", {"field": action[1], "step": action[2]})
         elif kind == "route":
             self.send("POST", "route/stop" if self.settings.get("route") else "route/start")
+        elif kind == "builds":
+            self.page = "builds"
+            saved_uid = self.uid_text or str(self.settings.get("akashaUid") or "")
+            if saved_uid and not self.akasha_data:
+                self.fetch_akasha(saved_uid, force=False)
+        elif kind == "uid_edit":
+            self.uid_editing = True
+            focus_window(self.window.layer.handle)
+            self.akasha_rev += 1
+        elif kind == "uid_paste":
+            digits = "".join(ch for ch in self._read_clipboard() if ch.isdigit())[:10]
+            if digits:
+                self.uid_text = digits
+                self.fetch_akasha(digits, force=False)
+            else:
+                self.akasha_status = tr("Panoda geçerli UID bulunamadı.")
+                self.akasha_rev += 1
+        elif kind == "uid_fetch":
+            self.fetch_akasha(self.uid_text, force=False)
+        elif kind == "uid_refresh":
+            self.fetch_akasha(self.uid_text, force=True)
+        elif kind == "char_pick":
+            self.akasha_char = int(action[1])
+        elif kind == "char_step":
+            total = len((self.akasha_data or {}).get("characters") or [])
+            if total:
+                self.akasha_char = max(0, min(self.akasha_char + int(action[1]), total - 1))
         elif kind == "keys":
             self.page = "keys"
         elif kind == "faces":
@@ -546,6 +678,7 @@ class LayeredWindow:
         ctypes.windll.gdi32.SelectObject.argtypes = [wintypes.HDC, ctypes.c_void_p]
         ctypes.windll.gdi32.DeleteObject.argtypes = [ctypes.c_void_p]
         self.focusable = focusable
+        self.wants_focus = lambda: self.focusable
         self.on_click = None  # (x, y, "left" or "right") in window pixels
         self.on_wheel = None  # (steps): positive away from the player
         self.on_key = None  # (vk_code) when focusable=True
@@ -577,7 +710,7 @@ class LayeredWindow:
 
     def handle_message(self, window, message, wparam, lparam):
         if message == WM_MOUSEACTIVATE:
-            return MA_ACTIVATE if self.focusable else MA_NOACTIVATE
+            return MA_ACTIVATE if self.wants_focus() else MA_NOACTIVATE
         if message == WM_SETCURSOR:
             ctypes.windll.user32.SetCursor(self.hand if self.wants_hand() else self.arrow)
             return 1
@@ -1313,7 +1446,7 @@ class Overlay:
         self.badges = BadgeLoader()
         self.bubble = bubble.Bubble(self.root)
         self.card = bubble.Bubble(self.root, bubble.render_card)
-        self.menu = Menu(self.send)
+        self.menu = Menu(self.send, self.api, self.root)
         self.gear = Gear(self.root, self.send)
         self.big = BigLayer(self.badges, self.pin_clicked)
         self.filter_panel = FilterPanel(self.badges, self.send)
