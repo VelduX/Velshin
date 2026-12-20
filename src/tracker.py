@@ -2284,7 +2284,7 @@ class Tracker:
                 self.last_artifact = None
                 return self.update(status="menu", bigmap=bm, artifact=None)
             art = self.last_artifact
-            if focused and self.artifact_on() and (now - self.last_art_scan) >= 0.20:
+            if focused and self.artifact_on() and (now - self.last_art_scan) >= 0.09:
                 self.last_art_scan = now
                 if self.artifact_scanner is None:
                     try:

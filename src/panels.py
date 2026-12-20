@@ -497,15 +497,19 @@ _ART_TIER_COLORS = {
 
 
 def render_artifact_card(art, scale):
-    """Compact click-through Artifact RV% / CV / +20 Potential card drawn beside the in-game panel."""
+    """Compact click-through Artifact RV% / CV / Compare / +20 Potential card drawn beside the in-game panel."""
     subs = art.get("substats") or []
     pot = art.get("potential")
+    cmp_info = art.get("compare")
+    best = art.get("best")
     width = 256
     pad = 14
     header_h = 58
     sub_h = 22
+    cmp_h = 36 if cmp_info else 0
     pot_h = 44 if pot else 0
-    height = header_h + 10 + len(subs) * sub_h + (10 + pot_h if pot else 10)
+    best_h = 22 if (best and not cmp_info) else 0
+    height = header_h + 10 + len(subs) * sub_h + (8 + cmp_h if cmp_info else 0) + (8 + pot_h if pot else 0) + (6 + best_h if best_h else 0) + 8
     painter = Painter(width, height, scale)
     painter.body()
     tier_fg, tier_bg = _ART_TIER_COLORS.get(art.get("tierId", "mid"), _ART_TIER_COLORS["mid"])
@@ -530,6 +534,18 @@ def render_artifact_card(art, scale):
         painter.text(pad, y + sub_h / 2, f"{s.get('label', '')} +{val_s}", "semi" if s.get("useful") else "regular", 12, col)
         painter.text(width - pad, y + sub_h / 2, f"{s.get('rv', 0)}%", "semi", 11.5, GOLD if s.get("useful") else SOFT, "rm")
         y += sub_h
+    if cmp_info:
+        y += 4
+        painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
+        y += 7
+        drv = int(cmp_info.get("deltaRv", 0))
+        dcv = float(cmp_info.get("deltaCv", 0.0))
+        better = drv > 0 or (drv == 0 and dcv > 0)
+        c_col = (104, 224, 184, 255) if better else ((240, 138, 134, 255) if drv < 0 else GOLD)
+        verdict = tr("Takılıdan DAHA İYİ") if better else (tr("Takılı daha iyi") if drv < 0 else tr("Benzer değer"))
+        painter.text(pad, y + 7, verdict, "bold", 11.5, c_col)
+        painter.text(pad, y + 23, f"{drv:+d}% RV  ·  {dcv:+.1f} CV", "semi", 11, c_col)
+        y += cmp_h - 3
     if pot:
         y += 4
         painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
@@ -538,6 +554,11 @@ def render_artifact_card(art, scale):
         v_col = (104, 224, 184, 255) if pot.get("verdictId") == "must" else (GOLD if pot.get("verdictId") == "try" else SOFT)
         painter.text(pad, y + 8, f"+20: {verdict}", "bold", 11.5, v_col)
         painter.text(pad, y + 25, f"Avg {pot.get('avgCv', 0):.1f} CV · Max {pot.get('maxCv', 0):.1f} CV", "regular", 11, SOFT)
+        y += pot_h - 4
+    if best_h:
+        y += 4
+        painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
+        painter.text(pad, y + 13, f"{tr('Oturum en iyi')}: {best['rv']}% RV · {best['cv']:.1f} CV", "regular", 10.5, SOFT)
     image, _ = painter.done()
     return image
 

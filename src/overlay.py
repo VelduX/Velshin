@@ -290,7 +290,7 @@ class Menu:
         self.send = send
         self.api_base = api_base
         self.root = root
-        self.window = PanelWindow(self.act, focusable=True)
+        self.window = PanelWindow(self.act, focusable=False)
         self.window.layer.on_key = self.on_key
         self.window.layer.wants_focus = lambda: self.uid_editing
         self.settings = None
@@ -366,15 +366,27 @@ class Menu:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _set_uid_focus(self, editing):
+        self.uid_editing = bool(editing)
+        user32 = ctypes.windll.user32
+        user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+        hwnd = self.window.layer.handle
+        style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if self.uid_editing:
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE)
+            focus_window(hwnd)
+        else:
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE)
+            self._restore_game_focus()
+
     def on_key(self, vk):
         if not self.uid_editing:
             return
         if vk == VK_ESCAPE:
-            self.uid_editing = False
-            self._restore_game_focus()
+            self._set_uid_focus(False)
         elif vk == 0x0D:  # Enter
-            self.uid_editing = False
-            self._restore_game_focus()
+            self._set_uid_focus(False)
             self.fetch_akasha(self.uid_text, force=False)
         elif vk == 0x08:  # Backspace
             self.uid_text = self.uid_text[:-1]
@@ -420,8 +432,7 @@ class Menu:
 
     def hide(self):
         if self.uid_editing:
-            self.uid_editing = False
-            self._restore_game_focus()
+            self._set_uid_focus(False)
         self.window.hide()
         self.page, self.capturing, self.warning = "main", None, ""
 
@@ -432,15 +443,13 @@ class Menu:
             if self.capturing:
                 self.capturing = None
             elif self.uid_editing:
-                self.uid_editing = False
-                self._restore_game_focus()
+                self._set_uid_focus(False)
             elif kind == "pick":
                 self.send("POST", "route/pick", {"field": action[1], "step": -action[2]})
             return
         self.warning = ""
         if self.uid_editing and kind != "uid_edit":
-            self.uid_editing = False
-            self._restore_game_focus()
+            self._set_uid_focus(False)
         if kind == "toggle":
             key = action[1]
             value = ("off" if self.settings.get(key) == "ask" else "ask") if key == "autoChest" else not self.settings.get(key)
@@ -455,12 +464,12 @@ class Menu:
             self.send("POST", "route/stop" if self.settings.get("route") else "route/start")
         elif kind == "builds":
             self.page = "builds"
+            self.drawn = None
             saved_uid = self.uid_text or str(self.settings.get("akashaUid") or "")
             if saved_uid and not self.akasha_data:
                 self.fetch_akasha(saved_uid, force=False)
         elif kind == "uid_edit":
-            self.uid_editing = True
-            focus_window(self.window.layer.handle)
+            self._set_uid_focus(True)
             self.akasha_rev += 1
         elif kind == "uid_paste":
             digits = "".join(ch for ch in self._read_clipboard() if ch.isdigit())[:10]
@@ -655,7 +664,14 @@ class LayeredWindow:
     def dispatch(window, message, wparam, lparam):
         owner = LayeredWindow.windows.get(window)
         if owner:
-            return owner.handle_message(window, message, wparam, lparam)
+            try:
+                return owner.handle_message(window, message, wparam, lparam)
+            except Exception:
+                import traceback
+                try:
+                    (paths.DATA_DIR / "overlay_error.log").write_text(traceback.format_exc(), encoding="utf8")
+                except OSError:
+                    pass
         return ctypes.windll.user32.DefWindowProcW(window, message, wparam, lparam)
 
     def __init__(self, click_through=False, focusable=False):
@@ -1856,7 +1872,10 @@ class Overlay:
             if art and view.get("client"):
                 self.apply_share(view.get("share", False))
                 scale = view.get("scale", 1.0)
-                key = (art.get("cv"), art.get("rvUseful"), art.get("level"), art.get("tierId"), tuple(art.get("rect") or ()), round(scale, 3))
+                cmp_d = art.get("compare") or {}
+                key = (art.get("cv"), art.get("rvUseful"), art.get("level"), art.get("tierId"),
+                       cmp_d.get("deltaRv"), cmp_d.get("deltaCv"), (art.get("best") or {}).get("rv"),
+                       tuple(art.get("rect") or ()), round(scale, 3))
                 if key != self.artifact_drawn:
                     self.artifact_drawn = key
                     img = panels.render_artifact_card(art, scale)

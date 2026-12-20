@@ -182,58 +182,72 @@ class WinOcrWorker:
             self.ready = False
 
 
-def find_artifact_card(right_bgr):
-    """Detects Genshin's cream parchment artifact body (#EDE5D8) inside the right-side crop (<1 ms).
+def find_artifact_cards(shot_bgr, win_w, win_h):
+    """Detects 1 or 2 Genshin cream parchment artifact cards (#EDE5D8) across Bag (B), Character (C),
+    Artifact Switch, Enhance, and side-by-side Compare screens (<1.5 ms).
 
-    Returns (x, y, w, h, rarity) inside right_bgr, or None if no artifact panel is open.
+    Returns list of (x, y, w, h, rarity) sorted left-to-right inside shot_bgr.
     """
-    h, w = right_bgr.shape[:2]
-    if h < 120 or w < 100:
-        return None
-    b, g, r = cv2.split(right_bgr)
-    # Genshin's artifact card body is warm parchment cream: R ~232-242, G ~224-235, B ~210-224
-    cream = ((r >= 210) & (r <= 248) & (g >= 200) & (g <= 242) & (b >= 184) & (b <= 232)
-             & (r.astype(np.int16) - b.astype(np.int16) >= 8)
-             & (r.astype(np.int16) - b.astype(np.int16) <= 38)).astype(np.uint8)
-    if cream.mean() < 0.14:
-        return None
-    # Close tiny text gaps inside the parchment body so the card forms one solid rectangle
+    h, w = shot_bgr.shape[:2]
+    if h < 120 or w < 120:
+        return []
+    b, g, r = cv2.split(shot_bgr)
+    diff_rb = r.astype(np.int16) - b.astype(np.int16)
+    cream = ((r >= 200) & (r <= 250) & (g >= 190) & (g <= 245) & (b >= 172) & (b <= 235)
+             & (diff_rb >= 6) & (diff_rb <= 44)).astype(np.uint8)
+    if cream.mean() < 0.05:
+        return []
     kernel = np.ones((11, 11), np.uint8)
     closed = cv2.morphologyEx(cream, cv2.MORPH_CLOSE, kernel)
     num, _, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=4)
     if num <= 1:
-        return None
-    best = None
+        return []
+    min_cw, max_cw = win_w * 0.145, win_w * 0.31
+    min_ch, max_ch = win_h * 0.145, win_h * 0.64
+    found = []
     for i in range(1, num):
         cx, cy, cw, ch, area = stats[i]
-        if cw < w * 0.45 or ch < h * 0.28:
+        if not (min_cw <= cw <= max_cw and min_ch <= ch <= max_ch):
             continue
         fill = area / max(cw * ch, 1)
-        if fill < 0.72:
+        if fill < 0.62:
             continue
-        if best is None or area > best[4]:
-            best = (int(cx), int(cy), int(cw), int(ch), int(area))
-    if best is None:
-        return None
-    cx, cy, cw, ch, _ = best
-    # Detect rarity from the colored banner strip right above the cream body
-    rarity = 5
-    band_y0 = max(0, cy - max(int(ch * 0.14), 16))
-    band_y1 = max(band_y0 + 4, cy - 2)
-    band = right_bgr[band_y0:band_y1, cx + int(cw * 0.08):cx + int(cw * 0.55)]
-    if band.size > 0:
-        hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
-        hue, sat = hsv[:, :, 0], hsv[:, :, 1]
-        vivid = sat > 60
-        if vivid.sum() >= 12:
-            med_h = float(np.median(hue[vivid]))
-            if 125 <= med_h <= 165:  # purple 4-star
-                rarity = 4
-            elif 95 <= med_h < 125:  # blue 3-star
-                rarity = 3
-            elif 6 <= med_h <= 28:  # orange/gold 5-star
-                rarity = 5
-    return cx, cy, cw, ch, rarity
+        # Detect rarity from the colored header strip right above the cream body
+        rarity = 5
+        band_y0 = max(0, cy - max(int(ch * 0.15), 16))
+        band_y1 = max(band_y0 + 4, cy - 2)
+        band = shot_bgr[band_y0:band_y1, cx + int(cw * 0.08):cx + int(cw * 0.55)]
+        if band.size > 0:
+            hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+            hue, sat = hsv[:, :, 0], hsv[:, :, 1]
+            vivid = sat > 55
+            if vivid.sum() >= 10:
+                med_h = float(np.median(hue[vivid]))
+                if 125 <= med_h <= 165:
+                    rarity = 4
+                elif 95 <= med_h < 125:
+                    rarity = 3
+                elif 6 <= med_h <= 28:
+                    rarity = 5
+        found.append((int(cx), int(cy), int(cw), int(ch), rarity, int(area)))
+    found.sort(key=lambda c: c[5], reverse=True)
+    # Keep top 2 non-overlapping cards, sorted left-to-right (Compare: left=equipped, right=selected)
+    kept = []
+    for c in found:
+        if any(abs(c[0] - k[0]) < min_cw * 0.5 for k in kept):
+            continue
+        kept.append(c[:5])
+        if len(kept) >= 2:
+            break
+    kept.sort(key=lambda c: c[0])
+    return kept
+
+
+def find_artifact_card(right_bgr):
+    """Backwards-compatible single-card helper."""
+    h, w = right_bgr.shape[:2]
+    cards = find_artifact_cards(right_bgr, int(w / 0.295), int(h / 0.64))
+    return cards[-1] if cards else None
 
 
 def parse_artifact_lines(lines):
@@ -313,59 +327,40 @@ def parse_artifact_lines(lines):
 
 
 class ArtifactScanner:
-    """Stateful passive scanner: caches the last card digest so unchanged frames cost <1 ms."""
+    """Stateful passive scanner supporting Bag (B), Character (C), Switch, and side-by-side Compare screens."""
 
     def __init__(self):
         self.ocr = WinOcrWorker()
         self.last_digest = None
         self.last_result = None
         self.last_seen = 0.0
+        self.session_best = None  # {"rv": int, "cv": float} best artifact seen in current menu session
 
     def crop_region(self, client):
         left, top, width, height = client
         return {
-            "left": left + int(width * 0.67),
-            "top": top + int(height * 0.10),
-            "width": int(width * 0.295),
-            "height": int(height * 0.64),
+            "left": left + int(width * 0.42),
+            "top": top + int(height * 0.08),
+            "width": int(width * 0.56),
+            "height": int(height * 0.80),
         }
 
     def clear(self):
         self.last_digest = None
         self.last_result = None
+        self.session_best = None
 
-    def scan(self, screen, client, now=None):
-        """Returns scored artifact dict with screen rect, or None when no artifact card is visible."""
-        now = time.time() if now is None else now
-        reg = self.crop_region(client)
-        if reg["width"] < 120 or reg["height"] < 140:
-            self.clear()
-            return None
-        shot = np.array(screen.grab(reg))[:, :, :3]
-        card = find_artifact_card(shot)
-        if card is None:
-            self.clear()
-            return None
+    def _ocr_card(self, shot, card):
         cx, cy, cw, ch, rarity = card
-        # Focus OCR on the top ~55% of the cream parchment body (level + 4 substats; skips long set description)
-        sub_h = max(int(ch * 0.56), 90)
+        sub_h = max(int(ch * 0.62), 95)
         body = shot[cy:cy + sub_h, cx:cx + cw]
         if body.size == 0:
             return None
-        # Cheap visual digest to skip OCR when the user is still looking at the exact same artifact
-        small = cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (48, 36), interpolation=cv2.INTER_AREA)
-        if self.last_digest is not None and self.last_result is not None:
-            diff = float(np.abs(small.astype(np.int16) - self.last_digest.astype(np.int16)).mean())
-            if diff < 2.2:
-                self.last_seen = now
-                return self.last_result
-        # Prepare crisp dark-text-on-white image (inverts dark level pill at top-left so '+0' reads reliably too!)
         gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY)
         pill_h = max(int(gray.shape[0] * 0.24), 24)
         pill_w = max(int(gray.shape[1] * 0.30), 60)
         pill = gray[:pill_h, :pill_w]
         if (pill < 95).mean() > 0.08:
-            # Dark rounded badge with white '+0..+20' text -> invert the entire badge bounding box (bg->white, text->black)
             ys, xs = np.nonzero(pill < 110)
             if len(xs) > 16:
                 gray = gray.copy()
@@ -375,20 +370,74 @@ class ArtifactScanner:
         lines = self.ocr.recognize(up)
         parsed = parse_artifact_lines(lines)
         if parsed is None:
-            self.last_digest = small
-            self.last_result = None
             return None
         level, substats = parsed
         scored = akasha.score_artifact(substats, rarity=rarity, level=level)
+        return {"rarity": rarity, "level": level, **scored}
+
+    def scan(self, screen, client, now=None):
+        """Returns scored artifact dict (plus side-by-side compare delta when 2 cards are open), or None."""
+        now = time.time() if now is None else now
+        reg = self.crop_region(client)
+        if reg["width"] < 160 or reg["height"] < 160:
+            self.clear()
+            return None
+        shot = np.array(screen.grab(reg))[:, :, :3]
+        cards = find_artifact_cards(shot, client[2], client[3])
+        if not cards:
+            self.last_digest = None
+            self.last_result = None
+            return None
+        # Build cheap digest covering all detected cards so unchanged frames skip OCR (<1 ms)
+        digests = []
+        for cx, cy, cw, ch, _ in cards:
+            sub_h = max(int(ch * 0.62), 95)
+            body = shot[cy:cy + sub_h, cx:cx + cw]
+            if body.size:
+                digests.append(cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (48, 36), interpolation=cv2.INTER_AREA))
+        if not digests:
+            return None
+        combo_digest = np.hstack(digests)
+        if (self.last_digest is not None and self.last_result is not None
+                and self.last_digest.shape == combo_digest.shape):
+            diff = float(np.abs(combo_digest.astype(np.int16) - self.last_digest.astype(np.int16)).mean())
+            if diff < 2.2:
+                self.last_seen = now
+                return self.last_result
+        primary_card = cards[-1]
+        primary = self._ocr_card(shot, primary_card)
+        if primary is None:
+            # If rightmost failed (e.g. non-artifact panel), try leftmost card if present
+            if len(cards) > 1:
+                primary_card = cards[0]
+                primary = self._ocr_card(shot, primary_card)
+            if primary is None:
+                self.last_digest = combo_digest
+                self.last_result = None
+                return None
+        cx, cy, cw, ch, _ = primary_card
         screen_rect = [reg["left"] + cx, reg["top"] + cy, cw, ch]
+        compare = None
+        if len(cards) == 2 and primary_card is cards[-1]:
+            other = self._ocr_card(shot, cards[0])
+            if other is not None:
+                compare = {
+                    "otherRv": other["rvUseful"],
+                    "otherCv": other["cv"],
+                    "deltaRv": int(primary["rvUseful"] - other["rvUseful"]),
+                    "deltaCv": round(primary["cv"] - other["cv"], 1),
+                }
+        # Track session best for effortless bag browsing
+        if self.session_best is None or (primary["rvUseful"], primary["cv"]) > (self.session_best["rv"], self.session_best["cv"]):
+            self.session_best = {"rv": primary["rvUseful"], "cv": primary["cv"]}
         result = {
-            "rarity": rarity,
-            "level": level,
+            **primary,
             "rect": screen_rect,
+            "compare": compare,
+            "best": dict(self.session_best),
             "time": now,
-            **scored,
         }
-        self.last_digest = small
+        self.last_digest = combo_digest
         self.last_result = result
         self.last_seen = now
         return result
