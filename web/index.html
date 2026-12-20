@@ -13,6 +13,9 @@
 </head>
 <body>
   <main id="map"></main>
+  <section id="buildsStage" class="builds-stage" hidden>
+    <div id="buildsContent" class="builds-content"></div>
+  </section>
 
   <aside class="panel">
     <header class="brand">
@@ -32,6 +35,7 @@
       <button data-tab="explore" class="active">Keşif</button>
       <button data-tab="route">Rota</button>
       <button data-tab="filters">Filtre</button>
+      <button data-tab="builds">Builds</button>
       <button data-tab="account">Hesap</button>
       <button data-tab="settings">Ayarlar</button>
     </nav>
@@ -69,6 +73,25 @@
     <section id="tab-filters" class="tab" hidden>
       <input id="filterSearch" type="search" placeholder="Kategori ara" aria-label="Kategori ara">
       <div id="filters"></div>
+    </section>
+
+    <section id="tab-builds" class="tab" hidden>
+      <div class="card">
+        <h2>Akasha &amp; Enka Profili</h2>
+        <div class="uid-row">
+          <input id="akashaUid" type="text" inputmode="numeric" maxlength="10" placeholder="Genshin UID (9-10 hane)" aria-label="Genshin UID">
+          <button id="akashaFetch" class="primary" type="button">Çek</button>
+          <button id="akashaRefresh" type="button" title="Yenile">↻</button>
+        </div>
+        <p id="akashaStatus" class="hint">Sadece herkese açık UID okunur; şifre veya giriş gerekmez.</p>
+        <div id="akashaPlayer" class="ak-player" hidden></div>
+      </div>
+      <div id="akashaCharList" class="ak-char-list"></div>
+      <div class="card settings">
+        <h2>Canlı Artifact Tarayıcı</h2>
+        <label class="setting" title="Oyunda B/C artifact ekranında baktığın parçanın CV ve Akasha RV% skorunu anında yanına çizer"><span>Oyun içi CV / RV% katmanı</span><input type="checkbox" data-setting="overlayArtifact"></label>
+        <p class="hint">Oyunda çanta veya karakter artifact ekranında bir parçaya tıklayınca sağında CV, Akasha RV% ve +20 tahmini çıkar. %100 pasif ekran okuma.</p>
+      </div>
     </section>
 
     <section id="tab-account" class="tab" hidden>

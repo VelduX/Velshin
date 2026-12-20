@@ -698,6 +698,13 @@ function toggleFollow() {
 function setTab(name) {
   document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((tab) => { tab.hidden = tab.id !== `tab-${name}`; });
+  const isBuilds = name === "builds";
+  const stage = $("buildsStage");
+  if (stage) stage.hidden = !isBuilds;
+  const toolbar = document.querySelector(".toolbar");
+  if (toolbar) toolbar.hidden = isBuilds;
+  if (isBuilds && !state.akasha && state.settings.akashaUid) loadAkasha(false);
+  else if (isBuilds) renderBuilds();
 }
 
 function setMode(mode) {
@@ -1147,6 +1154,183 @@ async function refreshAccount() {
   button.disabled = false;
 }
 
+function rankClass(topPct) {
+  if (topPct <= 1.5) return "ak-rank-top1";
+  if (topPct <= 6.0) return "ak-rank-top5";
+  if (topPct <= 20.0) return "ak-rank-top20";
+  return "ak-rank-other";
+}
+
+function fmtDelta(v, equipped) {
+  if (equipped) return `<span class="delta-zero">${t("Takılı")} (0.0%)</span>`;
+  if (v > 0.05) return `<span class="delta-pos">+${v.toFixed(1)}%</span>`;
+  if (v < -0.05) return `<span class="delta-neg">${v.toFixed(1)}%</span>`;
+  return `<span class="delta-zero">0.0%</span>`;
+}
+
+function escHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+async function loadAkasha(force = false) {
+  const input = $("akashaUid");
+  const uid = (input?.value || state.settings.akashaUid || "").replace(/\D/g, "");
+  if (!uid) {
+    $("akashaStatus").textContent = t("Başlamak için 9-10 haneli Genshin UID'ni gir.");
+    renderBuilds();
+    return;
+  }
+  if (input) input.value = uid;
+  $("akashaFetch").disabled = true;
+  $("akashaRefresh").disabled = true;
+  $("akashaStatus").textContent = t("Enka & Akasha'dan çekiliyor...");
+  try {
+    const res = await fetch(`/api/akasha?uid=${encodeURIComponent(uid)}&force=${force ? 1 : 0}`);
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "API error");
+    state.akasha = body;
+    state.settings.akashaUid = body.player?.uid || uid;
+    if (!body.characters?.some((c) => c.id === state.akashaCharId)) {
+      state.akashaCharId = body.characters?.[0]?.id ?? null;
+    }
+    $("akashaStatus").textContent = body.showcaseHidden
+      ? t("Vitrin kapalı: Oyunda Profil > Karakter Vitrini > Detayları Göster aç.")
+      : t("Güncellendi ({0} karakter).", body.characters.length);
+    renderBuilds();
+  } catch (err) {
+    $("akashaStatus").textContent = err.message;
+  }
+  $("akashaFetch").disabled = false;
+  $("akashaRefresh").disabled = false;
+}
+
+function renderBuilds() {
+  const data = state.akasha;
+  const playerBox = $("akashaPlayer");
+  const listEl = $("akashaCharList");
+  const content = $("buildsContent");
+  if (!content) return;
+  if (!data || data.empty) {
+    if (playerBox) playerBox.hidden = true;
+    if (listEl) listEl.replaceChildren();
+    content.innerHTML = `<div class="ak-empty"><h2>${t("Akasha & Build Analizi")}</h2><p>${t("Sol taraftan herkese açık Genshin UID'ni gir; Enka.Network + Akasha.cv üzerinden Top % sıralamanı, parça parça CV/RV% puanlarını, en zayıf artifact'ini ve hangi silah / main statın daha çok hasar verdiğini anında gör.")}</p></div>`;
+    return;
+  }
+  const p = data.player || {};
+  if (playerBox) {
+    playerBox.hidden = false;
+    playerBox.innerHTML = `<strong>${escHtml(p.nickname)}</strong><span class="ak-meta">AR ${p.ar}${p.abyss ? ` · Abyss ${escHtml(p.abyss)}` : ""}</span>`
+      + (p.akashaBadges?.length ? `<span class="ak-tag">${escHtml(p.akashaBadges[0].desc)}: ${p.akashaBadges[0].count}</span>` : "");
+  }
+  const chars = data.characters || [];
+  listEl.replaceChildren();
+  chars.forEach((c) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ak-char-btn" + (c.id === state.akashaCharId ? " active" : "");
+    const pill = c.akasha
+      ? `<span class="ak-rank-pill ${rankClass(c.akasha.topPct)}">Top ${c.akasha.topPct}%</span>`
+      : `<span class="ak-rank-pill ak-rank-other">${c.totalCv} CV</span>`;
+    btn.innerHTML = `<img src="${escHtml(c.icon)}" alt=""><div class="ak-cinfo"><div class="ak-cname">${escHtml(c.name)}</div><div class="ak-csub">Lv.${c.level} · C${c.constellation} · ${c.totalCv} CV</div></div>${pill}`;
+    btn.addEventListener("click", () => {
+      state.akashaCharId = c.id;
+      renderBuilds();
+    });
+    listEl.append(btn);
+  });
+  const ch = chars.find((c) => c.id === state.akashaCharId) || chars[0];
+  if (!ch) {
+    content.innerHTML = `<div class="ak-empty"><h2>${t("Karakter Vitrini Gizli")}</h2><p>${t("Oyunda Profil > Profili Düzenle > Karakter Detaylarını Göster seçeneğini açıp birkaç dakika sonra Yenile (↻) tuşuna bas.")}</p></div>`;
+    return;
+  }
+  const ak = ch.akasha;
+  const akPill = ak
+    ? `<span class="ak-rank-pill ${rankClass(ak.topPct)}">Akasha Top ${ak.topPct}% (#${ak.rank.toLocaleString()} / ${ak.outOf.toLocaleString()})</span>`
+    : `<span class="ak-rank-pill ak-rank-other">${t("Akasha sıralaması yok")}</span>`;
+  const setsHtml = (ch.sets || []).map((s) => `<span class="ak-tag">${escHtml(s)}</span>`).join("");
+  const akSub = ak ? `<span class="ak-tag">${escHtml(ak.name)}${ak.variant ? ` · ${escHtml(ak.variant)}` : ""}${ak.weapon ? ` · ${escHtml(ak.weapon)}` : ""}</span>` : "";
+
+  const st = ch.stats;
+  const statChips = [
+    ["HP", st.hp.toLocaleString()],
+    ["ATK", st.atk.toLocaleString()],
+    ["DEF", st.def.toLocaleString()],
+    ["CRIT Rate", `${st.cr}%`],
+    ["CRIT DMG", `${st.cd}%`],
+    ["ER%", `${st.er}%`],
+    ["EM", st.em.toLocaleString()],
+    [`${st.elemLabel} DMG`, `${st.elemDmg}%`],
+  ].map(([k, v]) => `<div class="ak-stat-chip"><span>${escHtml(k)}</span><strong>${escHtml(v)}</strong></div>`).join("");
+
+  const tipsHtml = (ch.tips || []).map((tp) => `<div class="ak-tip ${escHtml(tp.kind)}">${escHtml(tp.text)}</div>`).join("");
+
+  const artsHtml = (ch.artifacts || []).map((a) => {
+    const subs = (a.substats || []).map((s) => `<div class="ak-sub ${s.useful ? "useful" : ""}"><span>${escHtml(s.label)} +${s.value}${s.pct ? "%" : ""}</span><span class="sub-rv">${s.rv}%</span></div>`).join("");
+    return `<div class="ak-art ${a.weakest ? "weakest" : ""}">
+      <div class="ak-art-head">
+        <img src="${escHtml(a.icon)}" alt="">
+        <div class="ak-art-title">
+          <div class="ak-art-slot">${escHtml(a.slotLabel)} · +${a.level}</div>
+          <div class="ak-art-main">${escHtml(a.mainLabel)} ${a.mainVal}${a.mainPct ? "%" : ""}</div>
+        </div>
+      </div>
+      <div class="ak-art-badges">
+        <span class="cv-badge cv-${escHtml(a.tierId)}">${a.cv} CV · ${escHtml(a.tier)}</span>
+        <span class="rv-badge">${a.rvUseful}% RV</span>
+        ${a.weakest ? `<span class="weak-badge">${t("Önce değiştir")}</span>` : ""}
+      </div>
+      <div class="ak-subs">${subs}</div>
+    </div>`;
+  }).join("");
+
+  const weaponRows = (ch.weaponCompare || []).map((w) => `<tr class="${w.equipped ? "equipped" : ""}">
+    <td>${escHtml(w.name)} <span class="ak-meta">${w.rarity}★ R${w.refinement}</span></td>
+    <td>${w.baseAtk}</td>
+    <td>${escHtml(w.sub)}</td>
+    <td>${w.stats.cr}/${w.stats.cd}</td>
+    <td>${fmtDelta(w.deltaPct, w.equipped)}</td>
+  </tr>`).join("");
+
+  const slotTitles = { sands: "Sands", goblet: "Goblet", circlet: "Circlet" };
+  const swapHtml = Object.entries(ch.mainSwaps || {}).map(([slot, rows]) => {
+    const items = rows.map((r) => `<div class="ak-swap-row ${r.equipped ? "equipped" : ""}"><span>${escHtml(r.label)}</span>${fmtDelta(r.deltaPct, r.equipped)}</div>`).join("");
+    return `<div class="ak-swap-slot"><h4>${slotTitles[slot] || slot}</h4>${items}</div>`;
+  }).join("");
+
+  content.innerHTML = `
+    <div class="ak-hero">
+      <img class="ak-hero-portrait" src="${escHtml(ch.icon)}" alt="">
+      <div class="ak-hero-title">
+        <h2>${escHtml(ch.name)} ${akPill}</h2>
+        <div class="ak-hero-sub">
+          <span class="ak-tag">Lv.${ch.level} · C${ch.constellation}</span>
+          <span class="ak-tag">${escHtml(ch.weapon.name)} R${ch.weapon.refinement}</span>
+          ${setsHtml}${akSub}
+        </div>
+      </div>
+      <div class="ak-hero-scores">
+        <div class="ak-score-box"><strong>${ch.totalCv}</strong><span>Total CV</span></div>
+        <div class="ak-score-box"><strong>${ch.totalRv}%</strong><span>Useful RV</span></div>
+      </div>
+    </div>
+    <div class="ak-stats-grid">${statChips}</div>
+    ${tipsHtml ? `<div class="ak-tips">${tipsHtml}</div>` : ""}
+    <div class="ak-arts-grid">${artsHtml}</div>
+    <div class="ak-opt-grid">
+      <div class="ak-box">
+        <h3>${t("Hangi Silah Daha İyi?")} (${escHtml(ch.scaling)} scaling · R1 5★ / R5 4★)</h3>
+        <table class="ak-table">
+          <thead><tr><th>${t("Silah")}</th><th>ATK</th><th>Substat</th><th>CR/CD</th><th>${t("Fark")}</th></tr></thead>
+          <tbody>${weaponRows}</tbody>
+        </table>
+      </div>
+      <div class="ak-box">
+        <h3>${t("Main Stat Kıyaslayıcı")}</h3>
+        ${swapHtml}
+      </div>
+    </div>`;
+}
+
 const faceUrl = (icon) => `https://gi.yatta.moe/assets/UI/${icon}.png`;
 
 async function loadFaces() {
@@ -1193,6 +1377,10 @@ async function start() {
   $("mapSelect").addEventListener("change", (e) => loadMap(Number(e.target.value)));
   document.querySelectorAll(".modes button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
   $("undo").addEventListener("click", undo);
+  $("akashaUid").value = state.settings.akashaUid || "";
+  $("akashaFetch")?.addEventListener("click", () => loadAkasha(false));
+  $("akashaRefresh")?.addEventListener("click", () => loadAkasha(true));
+  $("akashaUid")?.addEventListener("keydown", (e) => { if (e.key === "Enter") loadAkasha(false); });
   $("refreshAccount").addEventListener("click", refreshAccount);
   $("importOfficial").addEventListener("click", importOfficial);
   $("copyExport").addEventListener("click", copyExportCode);

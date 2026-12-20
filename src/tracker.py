@@ -2053,7 +2053,7 @@ def minimap_region(client):
 class Tracker:
     def __init__(self, mosaic_path, debug_path=None, drawn_pins=lambda: [], near_chest=lambda: False,
                  map_hidden=lambda: False, near_oculus=lambda: None, on_oculus_seen=lambda label_id, point_id=None: None,
-                 open_oculi=lambda: []):
+                 open_oculi=lambda: [], artifact_on=lambda: False):
         self.drawn_pins = drawn_pins  # map positions of what the overlay shows to screen capture
         self.map_hidden = map_hidden  # something of ours covers the opened map, such as the video player
         self.prompt = ChestPrompt(paths.ICON_DIR / "chest_icon.png")
@@ -2063,6 +2063,10 @@ class Tracker:
         self.near_oculus = near_oculus
         self.on_oculus_seen = on_oculus_seen
         self.open_oculi = open_oculi
+        self.artifact_on = artifact_on
+        self.artifact_scanner = None
+        self.last_art_scan = 0.0
+        self.last_artifact = None
         self.star_watch = {}  # point_id: {"seen": int, "gone": int, "touched": float}
         self.mosaic_path = Path(mosaic_path)
         self.debug_path = debug_path if paths.DEBUG else None
@@ -2270,17 +2274,41 @@ class Tracker:
         position, score = locator.locate(shot)
         if not locator.in_play:  # a menu, or the map: then where it looks, for icons drawn over it
             if self.map_hidden():  # the last view stays; the picture under our window is not the map
-                return self.update(status="menu")
-            bm = big_map.step(screen, client, time.time())
+                return self.update(status="menu", artifact=None)
+            now = time.time()
+            bm = big_map.step(screen, client, now)
             if bm:
-                locator.bigmap_hint = (bm["map"], bm["x"], bm["y"], time.time())
-            return self.update(status="menu", bigmap=bm)
+                locator.bigmap_hint = (bm["map"], bm["x"], bm["y"], now)
+                if self.artifact_scanner is not None:
+                    self.artifact_scanner.clear()
+                self.last_artifact = None
+                return self.update(status="menu", bigmap=bm, artifact=None)
+            art = self.last_artifact
+            if focused and self.artifact_on() and (now - self.last_art_scan) >= 0.20:
+                self.last_art_scan = now
+                if self.artifact_scanner is None:
+                    try:
+                        import artifact_scan
+                        self.artifact_scanner = artifact_scan.ArtifactScanner()
+                    except Exception:
+                        self.artifact_scanner = False
+                if self.artifact_scanner:
+                    art = self.artifact_scanner.scan(screen, client, now)
+                    self.last_artifact = art
+            elif not focused or not self.artifact_on():
+                if self.artifact_scanner:
+                    self.artifact_scanner.clear()
+                art = self.last_artifact = None
+            return self.update(status="menu", bigmap=None, artifact=art)
+        if self.artifact_scanner:
+            self.artifact_scanner.clear()
+        self.last_artifact = None
         big_map.close()
         if position:
             self.note_jump(position, score, locator.zoom, shot)
             self.check_oculus_stars(locator, shot, score, captured)
             self.update(status="tracking", x=round(position[0], 1), y=round(position[1], 1),
-                        score=round(score, 3), zoom=locator.zoom, captured=captured, map=locator.map, floor=locator.floor)
+                        score=round(score, 3), zoom=locator.zoom, captured=captured, map=locator.map, floor=locator.floor, artifact=None)
             return
         if self.state.get("status") == "tracking":  # just lost: keep where it was and what the minimap showed
             self.note_lost(shot, locator)

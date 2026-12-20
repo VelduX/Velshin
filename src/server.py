@@ -17,6 +17,7 @@ from math import dist
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import akasha
 import hotkeys
 import paths
 import route
@@ -100,6 +101,8 @@ DEFAULT_SETTINGS = {
     "bubbleFace": "UI_AvatarIcon_Paimon",  # who talks in the bubble: a character's icon name
     "language": "en",  # of the menus, the bubble and the page: "en" or "tr"
     "overlayExtra": [],  # label ids switched on in the page filters beyond chests, oculi and puzzles
+    "akashaUid": "",  # public Genshin UID for Enka.Network + Akasha.cv build & weapon analysis (zero login)
+    "overlayArtifact": True,  # 100% passive in-game Artifact CV / Akasha RV% / +20 potential overlay
     "keyDone": 0x48, "keySkip": 0x4E, "keyBack": 0x4B, "keyOverlay": 0x38, "keyInteract": 0x46,  # H, N, K, 8, F
     "keyCard": 0x36, "keyMenu": 0x39, "keyFollow": 0x37,  # 6, 9, 7: fits 60%/65% keyboards; free in Teyvat
 }
@@ -507,6 +510,10 @@ def overlay_answer(known_pins):
         return {"show": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
                 "language": settings["language"], "client": position.get("client"), "scale": position.get("scale", 1.0),
                 **menu_payload(settings), "bigmap": bigmap_view(position, settings, known_pins)}
+    if status == "menu" and settings.get("overlayArtifact", True) and position.get("artifact") and position.get("client"):
+        return {"show": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
+                "language": settings["language"], "client": position.get("client"), "scale": position.get("scale", 1.0),
+                "artifact": position.get("artifact"), **menu_payload(settings)}
     if status == "searching" and position.get("client") and (settings["overlayOn"] or panel["menu"]):
         searching_bubble = None
         if settings["overlayBubble"]:
@@ -1479,6 +1486,23 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, store["settings"])
         if self.path == "/api/faces":
             return self.send_json(200, faces["list"])
+        if self.path.startswith("/api/akasha"):
+            from urllib.parse import parse_qs, urlparse
+            qs = parse_qs(urlparse(self.path).query)
+            uid = (qs.get("uid") or [store["settings"].get("akashaUid", "")])[0]
+            force = (qs.get("force") or ["0"])[0] in ("1", "true")
+            if not uid:
+                return self.send_json(200, {"empty": True, "uid": ""})
+            try:
+                data = akasha.fetch_uid(uid, force=force)
+                clean_uid = data["player"]["uid"]
+                if store["settings"].get("akashaUid") != clean_uid:
+                    update_settings({"akashaUid": clean_uid})
+                return self.send_json(200, data)
+            except ValueError as error:
+                return self.send_json(400, {"error": str(error)})
+            except Exception as error:
+                return self.send_json(502, {"error": str(error)})
         if self.path.startswith("/api/overlay?pins="):  # the big map's pins the overlay already has
             return self.send_json(200, overlay_view(self.path.split("=", 1)[1]))
         if self.path == "/api/overlay":
@@ -1688,7 +1712,8 @@ def main():
     threading.Thread(target=keep_updated, daemon=True).start()
     if tracker:
         position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png",
-                                           overlay_pins, near_chest, video_open, near_oculus, on_oculus_seen, open_oculi)
+                                           overlay_pins, near_chest, video_open, near_oculus, on_oculus_seen, open_oculi,
+                                           artifact_on=lambda: bool(store["settings"].get("overlayArtifact", True)))
         position_tracker.start()
         subprocess.Popen(paths.spawn_command("overlay", f"{url}api/overlay"))
         hotkeys.watch_keys(key_bindings, tracker.game_has_focus, on_hotkey)

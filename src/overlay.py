@@ -1317,6 +1317,8 @@ class Overlay:
         self.gear = Gear(self.root, self.send)
         self.big = BigLayer(self.badges, self.pin_clicked)
         self.filter_panel = FilterPanel(self.badges, self.send)
+        self.artifact_layer = LayeredWindow(click_through=True)
+        self.artifact_drawn = None
         self.photo_index = {}  # card id: which of its photos is shown
         self.card_shown = None  # (card id, photo count, scale, video id or None) of the card on screen
         self.big_card_rect = None  # window-relative (x0, y0, x1, y1) of open big-map card so pins never overlap it
@@ -1365,6 +1367,7 @@ class Overlay:
             self.card.set_shared(shared)
             self.filter_panel.tab.layer.set_shared(shared)
             self.filter_panel.panel.layer.set_shared(shared)
+            self.artifact_layer.set_shared(shared)
 
     def draw(self, view, here):
         region = view["region"]
@@ -1647,6 +1650,7 @@ class Overlay:
     def tick(self):
         if self.closing:
             self.filter_panel.hide()
+            self.artifact_layer.hide()
             self.big.hide()
             self.minimap.hide()
             self.root.destroy()
@@ -1715,6 +1719,23 @@ class Overlay:
                 self.menu.poll_key()
             else:
                 self.menu.hide()
+            art = view.get("artifact") if (view and not big) else None
+            if art and view.get("client"):
+                self.apply_share(view.get("share", False))
+                scale = view.get("scale", 1.0)
+                key = (art.get("cv"), art.get("rvUseful"), art.get("level"), tuple(art.get("rect") or ()), round(scale, 3))
+                if key != self.artifact_drawn:
+                    self.artifact_drawn = key
+                    img = panels.render_artifact_card(art, scale)
+                    bgra = np.array(img)[:, :, [2, 1, 0, 3]].copy()
+                    rect = art["rect"]
+                    cl = view["client"]
+                    ax = max(cl[0] + 12, rect[0] - bgra.shape[1] - int(12 * scale))
+                    ay = max(cl[1] + 12, min(rect[1], cl[1] + cl[3] - bgra.shape[0] - 12))
+                    self.artifact_layer.show(bgra, ax, ay)
+            else:
+                self.artifact_layer.hide()
+                self.artifact_drawn = None
             self.place_video((view or {}).get("video"))
         except Exception:
             import traceback
