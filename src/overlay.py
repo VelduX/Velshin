@@ -309,6 +309,7 @@ class Menu:
         self.akasha_status = ""
         self.akasha_busy = False
         self.akasha_rev = 0
+        self.fast_scan = False
 
     def _restore_game_focus(self):
         user32 = ctypes.windll.user32
@@ -414,7 +415,7 @@ class Menu:
         if not self.uid_text and not self.uid_editing and self.settings.get("akashaUid"):
             self.uid_text = str(self.settings["akashaUid"])
         state = (json.dumps(self.settings, sort_keys=True, default=str), self.page, self.capturing, self.warning, self.face_page, scale,
-                 bubble.faces_ready[0], self.uid_text, self.uid_editing, self.akasha_char, self.akasha_status, self.akasha_rev)
+                 bubble.faces_ready[0], self.uid_text, self.uid_editing, self.akasha_char, self.akasha_status, self.akasha_rev, self.fast_scan)
         if state != self.drawn:
             self.drawn = state
             if self.page == "keys":
@@ -423,7 +424,7 @@ class Menu:
                 (image, hits), self.face_page = panels.render_faces(self.settings, self.face_page, self.face, scale)
             elif self.page == "builds":
                 image, hits = panels.render_builds(self.settings, self.akasha_data, self.akasha_char, self.uid_text,
-                                                   self.uid_editing, self.akasha_status, scale)
+                                                   self.uid_editing, self.akasha_status, scale, fast_scan=self.fast_scan)
             else:
                 image, hits = panels.render_menu(self.settings, scale, self.face)
             self.window.set(image, hits)
@@ -483,6 +484,11 @@ class Menu:
             self.fetch_akasha(self.uid_text, force=False)
         elif kind == "uid_refresh":
             self.fetch_akasha(self.uid_text, force=True)
+        elif kind == "fast_scan":
+            self.fast_scan = not self.fast_scan
+            self.send("POST", "inventory/fastscan", {"active": self.fast_scan})
+            self.akasha_status = tr("AÇIK: Çantada (B) +20 parçalara tıkla geç!") if self.fast_scan else tr("Çanta kaydı durduruldu.")
+            self.akasha_rev += 1
         elif kind == "char_pick":
             self.akasha_char = int(action[1])
         elif kind == "char_step":
@@ -705,6 +711,10 @@ class LayeredWindow:
         self.hand = user32.LoadCursorW(None, ctypes.c_void_p(IDC_HAND))
         self.arrow = user32.LoadCursorW(None, ctypes.c_void_p(IDC_ARROW))
         user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASS)]
+        user32.RegisterClassW.restype = wintypes.ATOM
         instance = kernel32.GetModuleHandleW(None)
         if LayeredWindow.procedure is None:
             LayeredWindow.procedure = WNDPROC(LayeredWindow.dispatch)

@@ -585,8 +585,8 @@ def _rank_colors(top_pct):
     return (195, 202, 214, 255), (46, 52, 64, 235)
 
 
-def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status_msg, scale):
-    """In-game Builds & Akasha page with direct UID input, Akasha Top %, artifact CV/RV% & weapon comparator."""
+def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status_msg, scale, fast_scan=False):
+    """In-game Builds & Akasha page with direct UID input, Fast Bag Scan toggle, Akasha Top %, artifact CV/RV% & weapon comparator."""
     width = MENU_PAD * 2 + MENU_COLUMN * 2 + MENU_GAP
     height = 570
     pad = MENU_PAD
@@ -595,10 +595,10 @@ def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status
     subtitle = tr("UID kutusuna tıkla ve yaz (veya Yapıştır) · Enter: Çek · Esc: İptal") if uid_editing else tr("Enka.Network + Akasha.cv · Sadece herkese açık UID okunur")
     header(painter, width, tr("Builds / Akasha"), subtitle, back=True)
 
-    # Row 1: UID input box + Paste + Fetch + Refresh
+    # Row 1: UID input box + Paste + Fetch + Refresh + Fast Bag Scan toggle
     bar_y = MENU_HEADER + 12
     bar_h = 34
-    uid_box = (pad, bar_y, pad + 260, bar_y + bar_h)
+    uid_box = (pad, bar_y, pad + 210, bar_y + bar_h)
     uid_fill = (42, 48, 60, 255) if uid_editing else (38, 43, 54, 245)
     uid_edge = GOLD if uid_editing else BUTTON_EDGE
     painter.draw.rounded_rectangle(painter.box(*uid_box), painter.px(9), fill=uid_fill, outline=uid_edge, width=max(painter.px(1.5 if uid_editing else 1), 1))
@@ -606,16 +606,18 @@ def render_builds(settings, akasha_data, char_idx, uid_text, uid_editing, status
     painter.text(uid_box[0] + 12, bar_y + bar_h / 2, shown_uid, "semi" if uid_text else "regular", 13.5, TEXT if (uid_text or uid_editing) else SOFT)
     painter.hit(*uid_box, ("uid_edit",))
 
-    paste_box = (uid_box[2] + 8, bar_y, uid_box[2] + 92, bar_y + bar_h)
+    paste_box = (uid_box[2] + 6, bar_y, uid_box[2] + 82, bar_y + bar_h)
     painter.button(paste_box, tr("Yapıştır"), ("uid_paste",))
-    fetch_box = (paste_box[2] + 8, bar_y, paste_box[2] + 84, bar_y + bar_h)
+    fetch_box = (paste_box[2] + 6, bar_y, paste_box[2] + 68, bar_y + bar_h)
     painter.button(fetch_box, tr("Çek"), ("uid_fetch",), primary=True)
-    ref_box = (fetch_box[2] + 8, bar_y, fetch_box[2] + 44, bar_y + bar_h)
+    ref_box = (fetch_box[2] + 6, bar_y, fetch_box[2] + 42, bar_y + bar_h)
     painter.button(ref_box, "↻", ("uid_refresh",))
+    fast_box = (width - pad - 156, bar_y, width - pad, bar_y + bar_h)
+    painter.button(fast_box, tr("Kaydı Durdur") if fast_scan else tr("15sn Çanta Kaydı"), ("fast_scan",), primary=fast_scan)
 
-    # Player summary / status on right of UID bar
-    status_x = ref_box[2] + 14
-    max_status_w = width - pad - status_x
+    # Player summary / status between refresh and fast-scan button
+    status_x = ref_box[2] + 10
+    max_status_w = max(fast_box[0] - status_x - 8, 60)
     if status_msg:
         painter.text(status_x, bar_y + bar_h / 2, painter.fit(status_msg, "regular", 11.5, max_status_w), "regular", 11.5, GOLD)
     elif akasha_data and akasha_data.get("player"):

@@ -37,7 +37,7 @@ CACHE_FOLDERS = ("Cache", "Code Cache", "GPUCache")
 # parts Edge downloaded before BROWSER_FLAGS stopped it; nothing in the app needs them
 COMPONENT_FOLDERS = ("component_crx_cache", "EdgeOnnxRuntimeDirectML", "WidevineCdm", "Edge Wallet", "Edge Shopping", "Subresource Filter")
 PROFILES = ("app-profile", "mini-profile")
-CODE_FILES = [paths.SRC_DIR / name for name in ("server.py", "tracker.py", "overlay.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py", "akasha.py", "artifact_scan.py", "optimizer.py")]
+CODE_FILES = [paths.SRC_DIR / name for name in ("server.py", "tracker.py", "overlay.py", "panels.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py", "akasha.py", "artifact_scan.py", "optimizer.py")]
 
 
 def dispatch_helper():
@@ -138,7 +138,10 @@ def start_server():
         server_script = str(paths.SRC_DIR / "server.py")
         arguments = subprocess.list2cmdline(["-X", "utf8", server_script, *extra])
         cmd = [exe, "-X", "utf8", server_script, *extra]
-    result = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, arguments, str(ROOT), SW_HIDE)
+    shell32 = ctypes.windll.shell32
+    shell32.ShellExecuteW.argtypes = [wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_int]
+    shell32.ShellExecuteW.restype = ctypes.c_void_p
+    result = shell32.ShellExecuteW(None, "runas", exe, arguments, str(ROOT), SW_HIDE) or 0
     if result <= 32:  # refused: run anyway, tracking still works without the keys
         subprocess.Popen(cmd, cwd=ROOT, creationflags=CREATE_NO_WINDOW)
 
@@ -280,8 +283,25 @@ def main():
     if tray.signal_existing_tray(tray.WM_OPEN_MAP):
         return
 
-    if is_running(HOST, PORT) and not is_current(api_get(HOST, PORT, "/api/position")):
-        stop_server(HOST, PORT)
+    if is_running(HOST, PORT):
+        status = api_get(HOST, PORT, "/api/position")
+        if not is_current(status):
+            # If the running server is already elevated, self-restart it without triggering a new UAC prompt
+            if status and status.get("admin"):
+                old_started = status.get("started", 0)
+                api_post(HOST, PORT, "/api/restart", timeout=3)
+                wait_until = time.time() + 10
+                restarted = False
+                while time.time() < wait_until:
+                    time.sleep(0.3)
+                    cur = api_get(HOST, PORT, "/api/position", timeout=1.5)
+                    if cur and cur.get("started", 0) > old_started:
+                        restarted = True
+                        break
+                if not restarted and is_running(HOST, PORT):
+                    stop_server(HOST, PORT)
+            else:
+                stop_server(HOST, PORT)
     first_run = not (ROOT / "data" / "mosaic_2.png").exists()
     splash_done = threading.Event()
     if first_run:
