@@ -37,7 +37,7 @@ CACHE_FOLDERS = ("Cache", "Code Cache", "GPUCache")
 # parts Edge downloaded before BROWSER_FLAGS stopped it; nothing in the app needs them
 COMPONENT_FOLDERS = ("component_crx_cache", "EdgeOnnxRuntimeDirectML", "WidevineCdm", "Edge Wallet", "Edge Shopping", "Subresource Filter")
 PROFILES = ("app-profile", "mini-profile")
-CODE_FILES = [paths.SRC_DIR / name for name in ("server.py", "tracker.py", "overlay.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py", "akasha.py", "artifact_scan.py")]
+CODE_FILES = [paths.SRC_DIR / name for name in ("server.py", "tracker.py", "overlay.py", "hotkeys.py", "route.py", "appsample.py", "sounds.py", "tray.py", "updater.py", "akasha.py", "artifact_scan.py", "optimizer.py")]
 
 
 def dispatch_helper():

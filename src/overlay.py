@@ -1873,8 +1873,10 @@ class Overlay:
                 self.apply_share(view.get("share", False))
                 scale = view.get("scale", 1.0)
                 cmp_d = art.get("compare") or {}
+                fs_d = art.get("fastScan") or {}
                 key = (art.get("cv"), art.get("rvUseful"), art.get("level"), art.get("tierId"),
                        cmp_d.get("deltaRv"), cmp_d.get("deltaCv"), (art.get("best") or {}).get("rv"),
+                       fs_d.get("captured"), fs_d.get("saved"), fs_d.get("queued"), fs_d.get("lastName"),
                        tuple(art.get("rect") or ()), round(scale, 3))
                 if key != self.artifact_drawn:
                     self.artifact_drawn = key

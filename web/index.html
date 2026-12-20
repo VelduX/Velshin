@@ -87,10 +87,20 @@
         <div id="akashaPlayer" class="ak-player" hidden></div>
       </div>
       <div id="akashaCharList" class="ak-char-list"></div>
+      <div class="card">
+        <h2>Envanter Havuzu</h2>
+        <div id="invStats" class="ak-inv-stats">0 Artifact · 0 Silah</div>
+        <div class="ak-inv-actions">
+          <button id="invFastScan" class="primary" type="button">15sn Hızlı Çanta Kaydı</button>
+          <button id="invHoyolab" type="button">HoYoLAB Tüm Hesap</button>
+          <label class="ak-file-btn">GOOD JSON Yükle<input id="invGoodFile" type="file" accept=".json" hidden></label>
+          <button id="invClear" class="ghost" type="button">Temizle</button>
+        </div>
+        <p id="invStatus" class="hint">Çantada (B) Seviyeye Göre Sırala yapıp Hızlı Kaydı aç: +20 parçalara hızlıca tıkla geç (%100 pasif).</p>
+      </div>
       <div class="card settings">
         <h2>Canlı Artifact Tarayıcı</h2>
         <label class="setting" title="Oyunda B/C artifact ekranında baktığın parçanın CV ve Akasha RV% skorunu anında yanına çizer"><span>Oyun içi CV / RV% katmanı</span><input type="checkbox" data-setting="overlayArtifact"></label>
-        <p class="hint">Oyunda çanta veya karakter artifact ekranında bir parçaya tıklayınca sağında CV, Akasha RV% ve +20 tahmini çıkar. %100 pasif ekran okuma.</p>
       </div>
     </section>
 

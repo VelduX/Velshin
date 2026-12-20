@@ -2053,7 +2053,7 @@ def minimap_region(client):
 class Tracker:
     def __init__(self, mosaic_path, debug_path=None, drawn_pins=lambda: [], near_chest=lambda: False,
                  map_hidden=lambda: False, near_oculus=lambda: None, on_oculus_seen=lambda label_id, point_id=None: None,
-                 open_oculi=lambda: [], artifact_on=lambda: False):
+                 open_oculi=lambda: [], artifact_on=lambda: False, on_fast_capture=None):
         self.drawn_pins = drawn_pins  # map positions of what the overlay shows to screen capture
         self.map_hidden = map_hidden  # something of ours covers the opened map, such as the video player
         self.prompt = ChestPrompt(paths.ICON_DIR / "chest_icon.png")
@@ -2064,6 +2064,7 @@ class Tracker:
         self.on_oculus_seen = on_oculus_seen
         self.open_oculi = open_oculi
         self.artifact_on = artifact_on
+        self.on_fast_capture = on_fast_capture
         self.artifact_scanner = None
         self.last_art_scan = 0.0
         self.last_artifact = None
@@ -2072,6 +2073,27 @@ class Tracker:
         self.debug_path = debug_path if paths.DEBUG else None
         self.state = {"status": "off", "x": None, "y": None, "score": 0, "time": 0}
         self.lock = threading.Lock()
+
+    def _ensure_scanner(self):
+        if self.artifact_scanner is None:
+            try:
+                import artifact_scan
+                self.artifact_scanner = artifact_scan.ArtifactScanner(on_fast_capture=self.on_fast_capture)
+            except Exception:
+                self.artifact_scanner = False
+        return self.artifact_scanner or None
+
+    def start_fast_scan(self):
+        sc = self._ensure_scanner()
+        return sc.start_fast_scan() if sc else {"active": False, "error": "scanner unavailable"}
+
+    def stop_fast_scan(self):
+        sc = self.artifact_scanner if self.artifact_scanner else None
+        return sc.stop_fast_scan() if sc else {"active": False, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
+
+    def fast_scan_status(self):
+        sc = self.artifact_scanner if self.artifact_scanner else None
+        return sc.fast_status() if sc else {"active": False, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
 
     def snapshot(self):
         with self.lock:
@@ -2284,18 +2306,15 @@ class Tracker:
                 self.last_artifact = None
                 return self.update(status="menu", bigmap=bm, artifact=None)
             art = self.last_artifact
-            if focused and self.artifact_on() and (now - self.last_art_scan) >= 0.09:
+            fast_on = bool(self.artifact_scanner and getattr(self.artifact_scanner, "fast_active", False))
+            scan_gap = 0.045 if fast_on else 0.09
+            if focused and (self.artifact_on() or fast_on) and (now - self.last_art_scan) >= scan_gap:
                 self.last_art_scan = now
-                if self.artifact_scanner is None:
-                    try:
-                        import artifact_scan
-                        self.artifact_scanner = artifact_scan.ArtifactScanner()
-                    except Exception:
-                        self.artifact_scanner = False
-                if self.artifact_scanner:
-                    art = self.artifact_scanner.scan(screen, client, now)
+                sc = self._ensure_scanner()
+                if sc:
+                    art = sc.scan(screen, client, now)
                     self.last_artifact = art
-            elif not focused or not self.artifact_on():
+            elif not focused or not (self.artifact_on() or fast_on):
                 if self.artifact_scanner:
                     self.artifact_scanner.clear()
                 art = self.last_artifact = None

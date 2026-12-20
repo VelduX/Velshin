@@ -6,6 +6,7 @@ detects Genshin's cream parchment artifact card in <1 ms, runs Windows' built-in
 """
 import base64
 import json
+import queue
 import re
 import subprocess
 import threading
@@ -15,6 +16,7 @@ import cv2
 import numpy as np
 
 import akasha
+import optimizer
 
 CREATE_NO_WINDOW = 0x08000000
 
@@ -101,12 +103,124 @@ _NUM_RE = re.compile(r"[+]?\s*(\d+(?:[.,]\d+)?)\s*(%?)")
 _LVL_RE = re.compile(r"^\s*\+\s*(\d{1,2})\b")
 _PCT_FIX_RE = re.compile(r"(?:[0oO°]\s*/\s*[0oO])")
 
+# Multilingual (EN + TR) slot & elemental main-stat patterns for full Fast Bag Scan capture
+_SLOT_PATTERNS = [
+    ("flower", re.compile(r"(?:flower\s*of\s*life|yasam\s*cice|cicek)", re.I)),
+    ("plume", re.compile(r"(?:plume\s*of\s*death|olum\s*tuy|tuy)", re.I)),
+    ("sands", re.compile(r"(?:sands\s*of\s*eon|cag\s*kum|kum\s*saat)", re.I)),
+    ("goblet", re.compile(r"(?:goblet\s*of|kadeh)", re.I)),
+    ("circlet", re.compile(r"(?:circlet\s*of|tac)", re.I)),
+]
+_MAIN_ELEM_PATTERNS = [
+    ("FIGHT_PROP_FIRE_ADD_HURT", re.compile(r"(?:pyro\s*dmg|ates\s*hasar)", re.I)),
+    ("FIGHT_PROP_WATER_ADD_HURT", re.compile(r"(?:hydro\s*dmg|su\s*hasar)", re.I)),
+    ("FIGHT_PROP_ELEC_ADD_HURT", re.compile(r"(?:electro\s*dmg|elektrik\s*hasar)", re.I)),
+    ("FIGHT_PROP_GRASS_ADD_HURT", re.compile(r"(?:dendro\s*dmg|doga\s*hasar)", re.I)),
+    ("FIGHT_PROP_WIND_ADD_HURT", re.compile(r"(?:anemo\s*dmg|ruzgar\s*hasar)", re.I)),
+    ("FIGHT_PROP_ROCK_ADD_HURT", re.compile(r"(?:geo\s*dmg|toprak\s*hasar)", re.I)),
+    ("FIGHT_PROP_ICE_ADD_HURT", re.compile(r"(?:cryo\s*dmg|buz\s*hasar)", re.I)),
+    ("FIGHT_PROP_PHYSICAL_ADD_HURT", re.compile(r"(?:physical\s*dmg|fiziksel\s*hasar)", re.I)),
+    ("FIGHT_PROP_HEAL_ADD", re.compile(r"(?:healing\s*bonus|iyilestirme)", re.I)),
+]
+_KNOWN_SETS_LOWER = {k: k.title() for k in optimizer.SET_BONUSES}
+
 
 def _norm_ocr(text):
-    """Normalizes Turkish WinRT OCR quirks: İ/ı folding and '%' misread as '0/0'."""
+    """Normalizes Turkish WinRT OCR quirks: İ/ı/ş/ğ/ç/ö/ü folding and '%' misread as '0/0'."""
     t = text.replace("\u0130", "I").replace("\u0131", "i").replace("\u0307", "")
     t = _PCT_FIX_RE.sub("%", t)
     return t.strip()
+
+
+def _ascii_fold(text):
+    return (
+        _norm_ocr(text)
+        .replace("ş", "s").replace("Ş", "S").replace("ğ", "g").replace("Ğ", "G")
+        .replace("ç", "c").replace("Ç", "C").replace("ö", "o").replace("Ö", "O")
+        .replace("ü", "u").replace("Ü", "U")
+    )
+
+
+def parse_header_and_set(header_lines, body_lines, rarity=5, level=20):
+    """Extracts (slot, main_prop, main_val, set_name) from header + body OCR lines."""
+    slot = None
+    main_prop = None
+    main_val = None
+    for raw in header_lines:
+        t = _ascii_fold(raw)
+        if not t:
+            continue
+        if slot is None:
+            for sid, pat in _SLOT_PATTERNS:
+                if pat.search(t):
+                    slot = sid
+                    break
+        if main_prop is None:
+            for prop, pat in _MAIN_ELEM_PATTERNS:
+                if pat.search(t):
+                    main_prop = prop
+                    break
+            if main_prop is None:
+                for prop_key, pat in _STAT_PATTERNS:
+                    if pat.search(t):
+                        main_prop = prop_key
+                        break
+        if main_val is None:
+            nums = _NUM_RE.findall(t.replace(",", ""))
+            if nums:
+                num_s, pct = nums[-1]
+                try:
+                    v = float(num_s)
+                    if v >= 4.0:
+                        main_val = (v, pct == "%" or "." in num_s)
+                except ValueError:
+                    pass
+
+    # Resolve ATK_ANY / HP_ANY / DEF_ANY main stat cleanly
+    if main_prop in ("ATK_ANY", "HP_ANY", "DEF_ANY"):
+        is_pct = bool(main_val and main_val[1])
+        if main_prop == "HP_ANY":
+            main_prop = "FIGHT_PROP_HP" if (slot == "flower" or (main_val and main_val[0] > 200 and not is_pct)) else "FIGHT_PROP_HP_PERCENT"
+        elif main_prop == "ATK_ANY":
+            main_prop = "FIGHT_PROP_ATTACK" if (slot == "plume" or (main_val and not is_pct and main_val[0] > 40)) else "FIGHT_PROP_ATTACK_PERCENT"
+        else:
+            main_prop = "FIGHT_PROP_DEFENSE_PERCENT"
+    if slot == "flower" and not main_prop:
+        main_prop = "FIGHT_PROP_HP"
+    elif slot == "plume" and not main_prop:
+        main_prop = "FIGHT_PROP_ATTACK"
+    # Infer slot from main_prop if header slot text was missed
+    if not slot and main_prop:
+        if main_prop == "FIGHT_PROP_HP":
+            slot = "flower"
+        elif main_prop == "FIGHT_PROP_ATTACK":
+            slot = "plume"
+        elif main_prop in ("FIGHT_PROP_CRITICAL", "FIGHT_PROP_CRITICAL_HURT", "FIGHT_PROP_HEAL_ADD"):
+            slot = "circlet"
+        elif main_prop.endswith("_ADD_HURT"):
+            slot = "goblet"
+        elif main_prop == "FIGHT_PROP_CHARGE_EFFICIENCY":
+            slot = "sands"
+    val_num = main_val[0] if main_val else (optimizer.estimate_main_val(main_prop, rarity, level) if main_prop else 0.0)
+    if main_prop and (val_num <= 0 or val_num > 6000):
+        val_num = optimizer.estimate_main_val(main_prop, rarity, level)
+
+    # Extract set name from the line right after the substats (usually ends with ':' or matches known set)
+    set_name = ""
+    for raw in body_lines:
+        t = _norm_ocr(raw)
+        if not t:
+            continue
+        low = re.sub(r"[^a-z0-9' ]+", " ", t.lower()).strip()
+        for k in _KNOWN_SETS_LOWER:
+            if k in low or (len(low) >= 8 and low in k):
+                set_name = _KNOWN_SETS_LOWER[k]
+                break
+        if set_name:
+            break
+        if t.endswith(":") and not re.search(r"(?:2[-\s]*piece|4[-\s]*piece|2\s*par|4\s*par)", t, re.I) and len(t) >= 6:
+            set_name = t[:-1].strip()
+    return slot, main_prop, round(float(val_num), 1), set_name
 
 
 class WinOcrWorker:
@@ -327,14 +441,84 @@ def parse_artifact_lines(lines):
 
 
 class ArtifactScanner:
-    """Stateful passive scanner supporting Bag (B), Character (C), Switch, and side-by-side Compare screens."""
+    """Stateful passive scanner supporting Bag (B), Character (C), Switch, Compare, and 15s Async Fast Bag Scan."""
 
-    def __init__(self):
+    def __init__(self, on_fast_capture=None):
         self.ocr = WinOcrWorker()
+        self.on_fast_capture = on_fast_capture
         self.last_digest = None
         self.last_result = None
         self.last_seen = 0.0
         self.session_best = None  # {"rv": int, "cv": float} best artifact seen in current menu session
+        # 15-second Passive Fast Bag Scan state (async queue: ~2 ms capture per click, zero SendInput!)
+        self.fast_active = False
+        self.fast_queue = queue.Queue(maxsize=120)
+        self.fast_stats = {"active": False, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
+        self._fast_worker = None
+        self._fast_dirty = 0
+
+    def start_fast_scan(self):
+        self.fast_active = True
+        self.last_digest = None
+        self.fast_stats = {"active": True, "queued": 0, "captured": 0, "saved": 0, "dupes": 0, "failed": 0, "lastName": ""}
+        if self._fast_worker is None or not self._fast_worker.is_alive():
+            self._fast_worker = threading.Thread(target=self._drain_fast_queue, daemon=True)
+            self._fast_worker.start()
+        return dict(self.fast_stats)
+
+    def stop_fast_scan(self):
+        self.fast_active = False
+        self.fast_stats["active"] = False
+        if self._fast_dirty:
+            optimizer.save_inventory()
+            self._fast_dirty = 0
+        return dict(self.fast_stats)
+
+    def fast_status(self):
+        st = dict(self.fast_stats)
+        st["active"] = self.fast_active
+        st["queued"] = self.fast_queue.qsize()
+        return st
+
+    def _drain_fast_queue(self):
+        while self.fast_active or not self.fast_queue.empty():
+            try:
+                header_bgr, body_bgr, rarity = self.fast_queue.get(timeout=0.3)
+            except queue.Empty:
+                if self._fast_dirty:
+                    optimizer.save_inventory()
+                    self._fast_dirty = 0
+                continue
+            try:
+                body_lines = self._ocr_body_lines(body_bgr)
+                parsed = parse_artifact_lines(body_lines)
+                if parsed is None:
+                    self.fast_stats["failed"] += 1
+                    continue
+                level, substats = parsed
+                header_lines = self._ocr_header_lines(header_bgr) if header_bgr is not None and header_bgr.size else []
+                slot, main_prop, main_val, set_name = parse_header_and_set(header_lines, body_lines, rarity=rarity, level=level)
+                if not slot or not main_prop:
+                    self.fast_stats["failed"] += 1
+                    continue
+                entry, is_new = optimizer.upsert_artifact(slot, set_name, rarity, level, main_prop, main_val, substats, owner="", source="scan")
+                if entry:
+                    if is_new:
+                        self.fast_stats["saved"] += 1
+                    else:
+                        self.fast_stats["dupes"] += 1
+                    self.fast_stats["lastName"] = f"{slot.title()} +{level} ({akasha.STAT_SHORT.get(main_prop, main_prop)})"
+                    self._fast_dirty += 1
+                    if self._fast_dirty >= 5:
+                        optimizer.save_inventory()
+                        self._fast_dirty = 0
+            except Exception:
+                self.fast_stats["failed"] += 1
+            finally:
+                self.fast_stats["queued"] = self.fast_queue.qsize()
+        if self._fast_dirty:
+            optimizer.save_inventory()
+            self._fast_dirty = 0
 
     def crop_region(self, client):
         left, top, width, height = client
@@ -350,12 +534,7 @@ class ArtifactScanner:
         self.last_result = None
         self.session_best = None
 
-    def _ocr_card(self, shot, card):
-        cx, cy, cw, ch, rarity = card
-        sub_h = max(int(ch * 0.62), 95)
-        body = shot[cy:cy + sub_h, cx:cx + cw]
-        if body.size == 0:
-            return None
+    def _ocr_body_lines(self, body):
         gray = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY)
         pill_h = max(int(gray.shape[0] * 0.24), 24)
         pill_w = max(int(gray.shape[1] * 0.30), 60)
@@ -367,7 +546,21 @@ class ArtifactScanner:
                 y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
                 gray[y0:y1, x0:x1] = 255 - gray[y0:y1, x0:x1]
         up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
-        lines = self.ocr.recognize(up)
+        return self.ocr.recognize(up)
+
+    def _ocr_header_lines(self, header_bgr):
+        # Header has bright white text on orange/purple gradient -> invert grayscale so text is dark on white
+        gray = 255 - cv2.cvtColor(header_bgr, cv2.COLOR_BGR2GRAY)
+        up = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        return self.ocr.recognize(up)
+
+    def _ocr_card(self, shot, card):
+        cx, cy, cw, ch, rarity = card
+        sub_h = max(int(ch * 0.68), 105)
+        body = shot[cy:cy + sub_h, cx:cx + cw]
+        if body.size == 0:
+            return None
+        lines = self._ocr_body_lines(body)
         parsed = parse_artifact_lines(lines)
         if parsed is None:
             return None
@@ -376,7 +569,7 @@ class ArtifactScanner:
         return {"rarity": rarity, "level": level, **scored}
 
     def scan(self, screen, client, now=None):
-        """Returns scored artifact dict (plus side-by-side compare delta when 2 cards are open), or None."""
+        """Returns scored artifact dict (or fast-scan status pill during 15s burst capture), or None."""
         now = time.time() if now is None else now
         reg = self.crop_region(client)
         if reg["width"] < 160 or reg["height"] < 160:
@@ -388,26 +581,50 @@ class ArtifactScanner:
             self.last_digest = None
             self.last_result = None
             return None
-        # Build cheap digest covering all detected cards so unchanged frames skip OCR (<1 ms)
         digests = []
         for cx, cy, cw, ch, _ in cards:
-            sub_h = max(int(ch * 0.62), 95)
+            sub_h = max(int(ch * 0.68), 105)
             body = shot[cy:cy + sub_h, cx:cx + cw]
             if body.size:
                 digests.append(cv2.resize(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY), (48, 36), interpolation=cv2.INTER_AREA))
         if not digests:
             return None
         combo_digest = np.hstack(digests)
-        if (self.last_digest is not None and self.last_result is not None
-                and self.last_digest.shape == combo_digest.shape):
-            diff = float(np.abs(combo_digest.astype(np.int16) - self.last_digest.astype(np.int16)).mean())
-            if diff < 2.2:
-                self.last_seen = now
-                return self.last_result
+        same_card = (
+            self.last_digest is not None
+            and self.last_digest.shape == combo_digest.shape
+            and float(np.abs(combo_digest.astype(np.int16) - self.last_digest.astype(np.int16)).mean()) < 2.2
+        )
+
+        # 15-second Passive Speed-Click Fast Bag Scan Mode: enqueue card crop in ~2 ms with ZERO OCR blocking!
+        if self.fast_active:
+            primary_card = cards[-1]
+            cx, cy, cw, ch, rarity = primary_card
+            screen_rect = [reg["left"] + cx, reg["top"] + cy, cw, ch]
+            if not same_card:
+                self.last_digest = combo_digest
+                hdr_h = max(int(ch * 0.42), 90)
+                hdr_y0 = max(0, cy - hdr_h)
+                header_crop = shot[hdr_y0:cy, cx:cx + int(cw * 0.72)].copy()
+                body_crop = shot[cy:cy + max(int(ch * 0.74), 115), cx:cx + cw].copy()
+                try:
+                    self.fast_queue.put_nowait((header_crop, body_crop, rarity))
+                    self.fast_stats["captured"] += 1
+                    self.fast_stats["queued"] = self.fast_queue.qsize()
+                    if self.on_fast_capture:
+                        self.on_fast_capture()
+                except queue.Full:
+                    pass
+            st = self.fast_status()
+            self.last_result = {"fastScan": st, "rect": screen_rect, "time": now}
+            return self.last_result
+
+        if same_card and self.last_result is not None and not self.last_result.get("fastScan"):
+            self.last_seen = now
+            return self.last_result
         primary_card = cards[-1]
         primary = self._ocr_card(shot, primary_card)
         if primary is None:
-            # If rightmost failed (e.g. non-artifact panel), try leftmost card if present
             if len(cards) > 1:
                 primary_card = cards[0]
                 primary = self._ocr_card(shot, primary_card)
@@ -427,7 +644,6 @@ class ArtifactScanner:
                     "deltaRv": int(primary["rvUseful"] - other["rvUseful"]),
                     "deltaCv": round(primary["cv"] - other["cv"], 1),
                 }
-        # Track session best for effortless bag browsing
         if self.session_best is None or (primary["rvUseful"], primary["cv"]) > (self.session_best["rv"], self.session_best["cv"]):
             self.session_best = {"rv": primary["rvUseful"], "cv": primary["cv"]}
         result = {
@@ -443,4 +659,5 @@ class ArtifactScanner:
         return result
 
     def close(self):
+        self.stop_fast_scan()
         self.ocr.close()

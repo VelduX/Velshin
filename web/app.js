@@ -705,6 +705,7 @@ function setTab(name) {
   if (toolbar) toolbar.hidden = isBuilds;
   if (isBuilds && !state.akasha && state.settings.akashaUid) loadAkasha(false);
   else if (isBuilds) renderBuilds();
+  if (isBuilds) loadInventory();
 }
 
 function setMode(mode) {
@@ -1196,12 +1197,121 @@ async function loadAkasha(force = false) {
     $("akashaStatus").textContent = body.showcaseHidden
       ? t("Vitrin kapalı: Oyunda Profil > Karakter Vitrini > Detayları Göster aç.")
       : t("Güncellendi ({0} karakter).", body.characters.length);
+    state.optResult = null;
+    await loadInventory();
     renderBuilds();
   } catch (err) {
     $("akashaStatus").textContent = err.message;
   }
   $("akashaFetch").disabled = false;
   $("akashaRefresh").disabled = false;
+}
+
+state.inv = null;
+state.optBuffs = new Set();
+state.optSetMode = "any";
+state.optMinEr = 100;
+state.optAllowEq = true;
+state.optResult = null;
+let fastScanTimer = null;
+
+async function loadInventory() {
+  try {
+    const inv = await fetch("/api/inventory").then((r) => r.json());
+    state.inv = inv;
+    renderInventorySidebar();
+    if (inv.fastScan?.active && !fastScanTimer) {
+      fastScanTimer = setInterval(loadInventory, 1200);
+    } else if (!inv.fastScan?.active && fastScanTimer) {
+      clearInterval(fastScanTimer);
+      fastScanTimer = null;
+    }
+  } catch {}
+}
+
+function renderInventorySidebar() {
+  const inv = state.inv;
+  if (!inv) return;
+  const srcParts = Object.entries(inv.bySource || {}).map(([k, v]) => `${k}: ${v}`).join(" · ");
+  const statsEl = $("invStats");
+  if (statsEl) statsEl.textContent = `${inv.totalArtifacts} Artifact · ${inv.totalWeapons} ${t("Silah")}` + (srcParts ? ` (${srcParts})` : "");
+  const btn = $("invFastScan");
+  if (btn) {
+    const fs = inv.fastScan || {};
+    btn.classList.toggle("scanning", !!fs.active);
+    btn.textContent = fs.active
+      ? t("Kaydı Durdur ({0} yakalandı · {1} yeni)", fs.captured || 0, fs.saved || 0)
+      : t("15sn Hızlı Çanta Kaydı");
+  }
+}
+
+async function toggleFastScan() {
+  const active = !state.inv?.fastScan?.active;
+  const res = await fetch("/api/inventory/fastscan", { method: "POST", body: JSON.stringify({ active }) }).then((r) => r.json()).catch(() => null);
+  if (!res) return;
+  await loadInventory();
+  $("invStatus").textContent = active
+    ? t("AÇIK: Oyunda Çanta (B) > Seviyeye Göre Sırala yapıp +20 parçalara hızlıca tıkla geç!")
+    : t("Durduruldu: {0} yeni parça havuza eklendi.", res.fastScan?.saved || 0);
+}
+
+async function importHoyolabInv() {
+  const btn = $("invHoyolab");
+  btn.disabled = true;
+  $("invStatus").textContent = t("HoYoLAB'dan tüm karakterler çekiliyor...");
+  try {
+    const res = await fetch("/api/inventory/hoyolab", { method: "POST" });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "Error");
+    $("invStatus").textContent = t("{0} karakterden {1} yeni artifact havuza eklendi.", body.characters, body.addedArtifacts);
+    await loadInventory();
+    renderBuilds();
+  } catch (err) {
+    $("invStatus").textContent = err.message;
+  }
+  btn.disabled = false;
+}
+
+async function importGoodFile(file) {
+  $("invStatus").textContent = t("GOOD JSON okunuyor...");
+  try {
+    const parsed = JSON.parse(await file.text());
+    const res = await fetch("/api/inventory/good", { method: "POST", body: JSON.stringify(parsed) });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "Error");
+    $("invStatus").textContent = t("{0} yeni artifact, {1} silah yüklendi.", body.addedArtifacts, body.weapons);
+    await loadInventory();
+    renderBuilds();
+  } catch (err) {
+    $("invStatus").textContent = err.message;
+  }
+}
+
+async function runOptimize() {
+  const ch = (state.akasha?.characters || []).find((c) => c.id === state.akashaCharId) || state.akasha?.characters?.[0];
+  if (!ch) return;
+  const btn = $("runOptBtn");
+  if (btn) { btn.disabled = true; btn.textContent = t("Hesaplanıyor..."); }
+  try {
+    const res = await fetch("/api/optimize", {
+      method: "POST",
+      body: JSON.stringify({
+        uid: state.akasha?.player?.uid || state.settings.akashaUid,
+        characterId: ch.id,
+        setMode: state.optSetMode,
+        minEr: state.optMinEr,
+        allowEquipped: state.optAllowEq,
+        buffs: [...state.optBuffs],
+      }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || "Error");
+    state.optResult = { charId: ch.id, ...body };
+    renderBuilds();
+  } catch (err) {
+    showToast(err.message);
+    if (btn) { btn.disabled = false; btn.textContent = t("En İyi Buildi Bul"); }
+  }
 }
 
 function renderBuilds() {
@@ -1234,6 +1344,7 @@ function renderBuilds() {
     btn.innerHTML = `<img src="${escHtml(c.icon)}" alt=""><div class="ak-cinfo"><div class="ak-cname">${escHtml(c.name)}</div><div class="ak-csub">Lv.${c.level} · C${c.constellation} · ${c.totalCv} CV</div></div>${pill}`;
     btn.addEventListener("click", () => {
       state.akashaCharId = c.id;
+      state.optResult = null;
       renderBuilds();
     });
     listEl.append(btn);
@@ -1297,6 +1408,58 @@ function renderBuilds() {
     return `<div class="ak-swap-slot"><h4>${slotTitles[slot] || slot}</h4>${items}</div>`;
   }).join("");
 
+  // 1-Click Team-Buff Build Optimizer panel
+  const buffsList = state.inv?.buffs || [
+    { id: "bennett", label: "Bennett" }, { id: "furina", label: "Furina" },
+    { id: "kazuha", label: "Kazuha" }, { id: "xilonen", label: "Xilonen" },
+    { id: "zhongli", label: "Zhongli" }, { id: "pyro_res", label: "Pyro Res" },
+    { id: "hydro_res", label: "Hydro Res" }, { id: "cryo_res", label: "Cryo Res" },
+  ];
+  const buffChips = buffsList.map((b) => `<button type="button" class="ak-buff-chip ${state.optBuffs.has(b.id) ? "active" : ""}" data-buff="${escHtml(b.id)}">${escHtml(b.label)}</button>`).join("");
+  const poolSets = state.inv?.sets || [];
+  const setOpts = [
+    `<option value="any" ${state.optSetMode === "any" ? "selected" : ""}>${t("Set: Serbest (En Yüksek Hasar)")}</option>`,
+    `<option value="4pc_current" ${state.optSetMode === "4pc_current" ? "selected" : ""}>${t("Set: Mevcut 4pc Koru")}</option>`,
+    ...poolSets.map((sn) => `<option value="4pc:${escHtml(sn)}" ${state.optSetMode === `4pc:${sn}` ? "selected" : ""}>4pc ${escHtml(sn)}</option>`),
+  ].join("");
+  const erOpts = [100, 115, 130, 145, 160, 180, 200, 220].map((v) => `<option value="${v}" ${state.optMinEr === v ? "selected" : ""}>Min ER ≥ ${v}%</option>`).join("");
+
+  let optResHtml = "";
+  const opt = state.optResult && state.optResult.charId === ch.id ? state.optResult : null;
+  if (opt) {
+    if (!opt.best) {
+      optResHtml = `<div class="ak-tip warn">${escHtml(opt.message || t("Uygun kombinasyon bulunamadı."))}</div>`;
+    } else {
+      const b = opt.best;
+      const improved = b.deltaPct > 0.2;
+      const bStats = b.stats;
+      const optArts = (b.artifacts || []).map((a) => {
+        const fCls = a.same ? "from-same" : (a.owner ? "from-char" : "from-bag");
+        const subs = (a.substats || []).map((s) => `<div class="ak-sub ${s.useful ? "useful" : ""}"><span>${escHtml(s.label)} +${s.value}${s.pct ? "%" : ""}</span><span class="sub-rv">${s.rv}%</span></div>`).join("");
+        return `<div class="ak-art">
+          <div class="ak-art-head"><div class="ak-art-title">
+            <div class="ak-art-slot">${escHtml(a.slotLabel)} · +${a.level} · ${escHtml(a.setName)}</div>
+            <div class="ak-art-main">${escHtml(a.mainLabel)} ${a.mainVal}${a.mainPct ? "%" : ""}</div>
+          </div></div>
+          <div class="ak-art-badges">
+            <span class="cv-badge cv-${escHtml(a.tierId)}">${a.rvUseful}% RV</span>
+            <span class="rv-badge">${a.cv} CV</span>
+            <span class="from-badge ${fCls}">${escHtml(a.fromLabel)}</span>
+          </div>
+          <div class="ak-subs">${subs}</div>
+        </div>`;
+      }).join("");
+      optResHtml = `
+        <div class="ak-opt-banner ${improved ? "" : "same"}">
+          <span class="ak-opt-delta">${improved ? `+${b.deltaPct.toFixed(1)}% ${t("Hasar Artışı")}` : t("Mevcut buildin en iyisi (0.0%)")}</span>
+          <span>CR ${bStats.cr}% / CD ${bStats.cd}% · ER ${bStats.er}% · EM ${bStats.em} · ${b.totalCv} CV</span>
+          <span class="ak-tag">${(b.sets || []).map(escHtml).join(" + ") || "Rainbow"}</span>
+          <span class="ak-meta">${opt.poolSize} ${t("parça")} · ${opt.elapsedMs} ms</span>
+        </div>
+        <div class="ak-arts-grid">${optArts}</div>`;
+    }
+  }
+
   content.innerHTML = `
     <div class="ak-hero">
       <img class="ak-hero-portrait" src="${escHtml(ch.icon)}" alt="">
@@ -1315,6 +1478,20 @@ function renderBuilds() {
     </div>
     <div class="ak-stats-grid">${statChips}</div>
     ${tipsHtml ? `<div class="ak-tips">${tipsHtml}</div>` : ""}
+    <div class="ak-opt-panel">
+      <div class="ak-opt-head">
+        <h3>${t("1-Tık Build Optimizer (Elindeki Tüm Parçalardan En İyisi)")}</h3>
+        <span class="ak-meta">${state.inv ? `${state.inv.totalArtifacts} ${t("parça havuzda")}` : ""}</span>
+      </div>
+      <div class="ak-buffs">${buffChips}</div>
+      <div class="ak-opt-controls">
+        <select id="optSetMode">${setOpts}</select>
+        <select id="optMinEr">${erOpts}</select>
+        <label><input id="optAllowEq" type="checkbox" ${state.optAllowEq ? "checked" : ""}> ${t("Başka karakterlerden parça al")}</label>
+        <button id="runOptBtn" class="primary" type="button">${t("En İyi Buildi Bul")}</button>
+      </div>
+      ${optResHtml}
+    </div>
     <div class="ak-arts-grid">${artsHtml}</div>
     <div class="ak-opt-grid">
       <div class="ak-box">
@@ -1329,6 +1506,17 @@ function renderBuilds() {
         ${swapHtml}
       </div>
     </div>`;
+
+  content.querySelectorAll(".ak-buff-chip").forEach((b) => b.addEventListener("click", () => {
+    const id = b.dataset.buff;
+    if (state.optBuffs.has(id)) state.optBuffs.delete(id);
+    else state.optBuffs.add(id);
+    b.classList.toggle("active", state.optBuffs.has(id));
+  }));
+  $("optSetMode")?.addEventListener("change", (e) => { state.optSetMode = e.target.value; });
+  $("optMinEr")?.addEventListener("change", (e) => { state.optMinEr = Number(e.target.value); });
+  $("optAllowEq")?.addEventListener("change", (e) => { state.optAllowEq = e.target.checked; });
+  $("runOptBtn")?.addEventListener("click", runOptimize);
 }
 
 const faceUrl = (icon) => `https://gi.yatta.moe/assets/UI/${icon}.png`;
@@ -1381,6 +1569,18 @@ async function start() {
   $("akashaFetch")?.addEventListener("click", () => loadAkasha(false));
   $("akashaRefresh")?.addEventListener("click", () => loadAkasha(true));
   $("akashaUid")?.addEventListener("keydown", (e) => { if (e.key === "Enter") loadAkasha(false); });
+  $("invFastScan")?.addEventListener("click", toggleFastScan);
+  $("invHoyolab")?.addEventListener("click", importHoyolabInv);
+  $("invGoodFile")?.addEventListener("change", (e) => {
+    if (e.target.files[0]) importGoodFile(e.target.files[0]);
+    e.target.value = "";
+  });
+  $("invClear")?.addEventListener("click", async () => {
+    await fetch("/api/inventory/clear", { method: "POST", body: "{}" });
+    state.optResult = null;
+    await loadInventory();
+    renderBuilds();
+  });
   $("refreshAccount").addEventListener("click", refreshAccount);
   $("importOfficial").addEventListener("click", importOfficial);
   $("copyExport").addEventListener("click", copyExportCode);

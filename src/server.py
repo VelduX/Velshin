@@ -19,6 +19,7 @@ from pathlib import Path
 
 import akasha
 import hotkeys
+import optimizer
 import paths
 import route
 import updater
@@ -510,7 +511,7 @@ def overlay_answer(known_pins):
         return {"show": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
                 "language": settings["language"], "client": position.get("client"), "scale": position.get("scale", 1.0),
                 **menu_payload(settings), "bigmap": bigmap_view(position, settings, known_pins)}
-    if status == "menu" and settings.get("overlayArtifact", True) and position.get("artifact") and position.get("client"):
+    if status == "menu" and (settings.get("overlayArtifact", True) or (position.get("artifact") or {}).get("fastScan")) and position.get("artifact") and position.get("client"):
         return {"show": False, "server": os.getpid(), "share": overlay_shared, "route": route_active,
                 "language": settings["language"], "client": position.get("client"), "scale": position.get("scale", 1.0),
                 "artifact": position.get("artifact"), **menu_payload(settings)}
@@ -1486,6 +1487,10 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, store["settings"])
         if self.path == "/api/faces":
             return self.send_json(200, faces["list"])
+        if self.path == "/api/inventory":
+            fs = position_tracker.fast_scan_status() if position_tracker else {"active": False}
+            buffs = [{"id": k, "label": v["label"]} for k, v in optimizer.TEAM_BUFFS.items()]
+            return self.send_json(200, {**optimizer.inventory_summary(), "fastScan": fs, "buffs": buffs})
         if self.path.startswith("/api/akasha"):
             from urllib.parse import parse_qs, urlparse
             qs = parse_qs(urlparse(self.path).query)
@@ -1495,6 +1500,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json(200, {"empty": True, "uid": ""})
             try:
                 data = akasha.fetch_uid(uid, force=force)
+                optimizer.import_from_enka(data)
                 clean_uid = data["player"]["uid"]
                 if store["settings"].get("akashaUid") != clean_uid:
                     update_settings({"akashaUid": clean_uid})
@@ -1628,6 +1634,51 @@ class Handler(SimpleHTTPRequestHandler):
             return self.import_official()
         if self.path == "/api/appsample/import":
             return self.import_appsample()
+        if self.path == "/api/inventory/hoyolab":
+            if not HOYOLAB_FILE.exists():
+                return self.send_json(400, {"error": tr("hoyolab.json bulunamadı. README'deki adımlara bak.")})
+            try:
+                return self.send_json(200, asyncio.run(optimizer.import_from_hoyolab_async(HOYOLAB_FILE)))
+            except Exception as error:
+                return self.send_json(502, {"error": str(error)})
+        if self.path == "/api/inventory/good":
+            try:
+                return self.send_json(200, optimizer.import_from_good(self.read_json()))
+            except (ValueError, KeyError, TypeError) as error:
+                return self.send_json(400, {"error": str(error)})
+        if self.path == "/api/inventory/fastscan":
+            if not position_tracker:
+                return self.send_json(500, {"error": "Tracker unavailable"})
+            body = self.read_json()
+            want = body.get("active")
+            if want is None:
+                want = not position_tracker.fast_scan_status().get("active")
+            st = position_tracker.start_fast_scan() if want else position_tracker.stop_fast_scan()
+            return self.send_json(200, {"fastScan": st, "summary": optimizer.inventory_summary()})
+        if self.path == "/api/inventory/clear":
+            src = (self.read_json() or {}).get("source")
+            return self.send_json(200, optimizer.clear_inventory(src))
+        if self.path == "/api/optimize":
+            body = self.read_json()
+            uid = body.get("uid") or store["settings"].get("akashaUid", "")
+            char_id = int(body.get("characterId", 0))
+            if not uid or not char_id:
+                return self.send_json(400, {"error": "Missing UID or characterId"})
+            try:
+                data = akasha.fetch_uid(uid, force=False)
+                ch = next((c for c in data.get("characters") or [] if int(c["id"]) == char_id), None)
+                if not ch:
+                    return self.send_json(404, {"error": "Character not found in showcase."})
+                res = optimizer.optimize_character(
+                    ch,
+                    set_mode=body.get("setMode", "any"),
+                    min_er=float(body.get("minEr", 100.0)),
+                    allow_equipped=bool(body.get("allowEquipped", True)),
+                    buffs=body.get("buffs") or [],
+                )
+                return self.send_json(200, res)
+            except Exception as error:
+                return self.send_json(500, {"error": str(error)})
         return self.send_json(404, {"error": "not found"})
 
     def import_appsample(self):
@@ -1713,7 +1764,8 @@ def main():
     if tracker:
         position_tracker = tracker.Tracker(ROOT / "data" / "mosaic_2.png", ROOT / "data" / "last_minimap.png",
                                            overlay_pins, near_chest, video_open, near_oculus, on_oculus_seen, open_oculi,
-                                           artifact_on=lambda: bool(store["settings"].get("overlayArtifact", True)))
+                                           artifact_on=lambda: bool(store["settings"].get("overlayArtifact", True)),
+                                           on_fast_capture=lambda: play("ok"))
         position_tracker.start()
         subprocess.Popen(paths.spawn_command("overlay", f"{url}api/overlay"))
         hotkeys.watch_keys(key_bindings, tracker.game_has_focus, on_hotkey)

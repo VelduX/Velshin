@@ -497,7 +497,19 @@ _ART_TIER_COLORS = {
 
 
 def render_artifact_card(art, scale):
-    """Compact click-through Artifact RV% / CV / Compare / +20 Potential card drawn beside the in-game panel."""
+    """Compact click-through Artifact RV% / CV / Compare / Fast Bag Scan card drawn beside the in-game panel."""
+    fs = art.get("fastScan")
+    if fs:
+        width, height, pad = 264, 96, 14
+        painter = Painter(width, height, scale)
+        painter.body()
+        painter.text(pad, 20, tr("Hızlı Çanta Kaydı AÇIK"), "bold", 13.5, (104, 224, 184, 255))
+        stat_s = f"{fs.get('captured', 0)} {tr('yakalandı')} · {fs.get('saved', 0)} {tr('yeni')}" + (f" · {fs.get('queued', 0)} …" if fs.get("queued") else "")
+        painter.text(pad, 44, stat_s, "semi", 12, GOLD)
+        last_n = fs.get("lastName") or tr("Çantada +20 parçalara hızlıca tıkla geç")
+        painter.text(pad, 68, painter.fit(last_n, "regular", 11, width - pad * 2), "regular", 11, TEXT)
+        image, _ = painter.done()
+        return image
     subs = art.get("substats") or []
     pot = art.get("potential")
     cmp_info = art.get("compare")
