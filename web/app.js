@@ -1275,8 +1275,8 @@ function renderBuilds() {
         </div>
       </div>
       <div class="ak-art-badges">
-        <span class="cv-badge cv-${escHtml(a.tierId)}">${a.cv} CV · ${escHtml(a.tier)}</span>
-        <span class="rv-badge">${a.rvUseful}% RV</span>
+        <span class="cv-badge cv-${escHtml(a.tierId)}">${a.rvUseful}% RV · ${escHtml(t(a.tier))}</span>
+        <span class="rv-badge">${a.cv} CV</span>
         ${a.weakest ? `<span class="weak-badge">${t("Önce değiştir")}</span>` : ""}
       </div>
       <div class="ak-subs">${subs}</div>

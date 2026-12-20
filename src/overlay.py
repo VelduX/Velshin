@@ -1856,16 +1856,21 @@ class Overlay:
             if art and view.get("client"):
                 self.apply_share(view.get("share", False))
                 scale = view.get("scale", 1.0)
-                key = (art.get("cv"), art.get("rvUseful"), art.get("level"), tuple(art.get("rect") or ()), round(scale, 3))
+                key = (art.get("cv"), art.get("rvUseful"), art.get("level"), art.get("tierId"), tuple(art.get("rect") or ()), round(scale, 3))
                 if key != self.artifact_drawn:
                     self.artifact_drawn = key
                     img = panels.render_artifact_card(art, scale)
-                    bgra = np.array(img)[:, :, [2, 1, 0, 3]].copy()
+                    pixels = np.asarray(img, dtype=np.uint16)
+                    pixels[:, :, :3] = pixels[:, :, :3] * pixels[:, :, 3:] // 255
+                    bgra = pixels[:, :, [2, 1, 0, 3]].astype(np.uint8)
                     rect = art["rect"]
                     cl = view["client"]
                     ax = max(cl[0] + 12, rect[0] - bgra.shape[1] - int(12 * scale))
                     ay = max(cl[1] + 12, min(rect[1], cl[1] + cl[3] - bgra.shape[0] - 12))
-                    self.artifact_layer.show(bgra, ax, ay)
+                    frame = self.artifact_layer.canvas(bgra.shape[1], bgra.shape[0])
+                    frame[:] = bgra
+                    self.artifact_layer.present(ax, ay, 100)
+                    self.artifact_layer.raise_()
             else:
                 self.artifact_layer.hide()
                 self.artifact_drawn = None

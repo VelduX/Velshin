@@ -265,18 +265,21 @@ def load_store():
     return data
 
 
-def cv_tier(cv):
-    if cv >= 50.0:
-        return ("unicorn", "Unicorn")
-    if cv >= 40.0:
+def artifact_tier(rv_useful, useful_lines, total_lines, cv, level=20):
+    """Akasha-style RV%-driven quality tier: God Roll is the pinnacle and requires high useful RV% across useful substats."""
+    # Scale thresholds fairly for unmaxed (< +20) artifacts based on their current roll budget (4..9 rolls)
+    cur_rolls = max(3, min(9, (3 if total_lines == 3 and level < 4 else 4) + (level // 4)))
+    s = cur_rolls / 9.0
+    all_useful = total_lines >= 4 and useful_lines >= 4
+    if (all_useful and rv_useful >= 620.0 * s) or rv_useful >= 700.0 * s:
         return ("god", "God Roll")
-    if cv >= 30.0:
-        return ("great", "Great")
-    if cv >= 20.0:
-        return ("good", "Good")
-    if cv >= 10.0:
-        return ("mid", "Average")
-    return ("low", "Low")
+    if rv_useful >= 500.0 * s or (cv >= 35.0 * s and rv_useful >= 430.0 * s):
+        return ("great", "Çok İyi")
+    if rv_useful >= 360.0 * s or cv >= 24.0 * s:
+        return ("good", "İyi")
+    if rv_useful >= 220.0 * s:
+        return ("mid", "Orta")
+    return ("low", "Zayıf")
 
 
 def score_artifact(substats, rarity=5, level=20, useful_props=None, main_prop=None):
@@ -313,7 +316,8 @@ def score_artifact(substats, rarity=5, level=20, useful_props=None, main_prop=No
             "useful": is_useful,
         })
     cv = round(2.0 * cr + cd, 1)
-    tier_id, tier_label = cv_tier(cv)
+    useful_lines = sum(1 for d in details if d["useful"])
+    tier_id, tier_label = artifact_tier(rv_useful, useful_lines, len(details), cv, level=level)
 
     # +20 Upgrade Potential (for unmaxed 5-star pieces — also powers the live in-game scanner!)
     potential = None

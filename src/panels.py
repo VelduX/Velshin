@@ -488,9 +488,8 @@ def render_filters(lines, height, scroll, scale, icon, has_extra=False):
 
 
 _ART_TIER_COLORS = {
-    "unicorn": ((126, 232, 255, 255), (24, 62, 74, 235)),
-    "god": ((255, 212, 102, 255), (72, 56, 24, 235)),
-    "great": ((212, 168, 255, 255), (56, 38, 78, 235)),
+    "god": ((126, 232, 255, 255), (24, 62, 74, 235)),
+    "great": ((255, 212, 102, 255), (72, 56, 24, 235)),
     "good": ((104, 224, 184, 255), (26, 62, 52, 235)),
     "mid": ((220, 224, 232, 255), (52, 58, 70, 235)),
     "low": ((166, 174, 188, 255), (44, 49, 58, 235)),
@@ -498,32 +497,30 @@ _ART_TIER_COLORS = {
 
 
 def render_artifact_card(art, scale):
-    """Compact click-through Artifact CV / Akasha RV% / +20 Potential card drawn beside the in-game panel."""
+    """Compact click-through Artifact RV% / CV / +20 Potential card drawn beside the in-game panel."""
     subs = art.get("substats") or []
     pot = art.get("potential")
-    width = 248
+    width = 256
     pad = 14
-    header_h = 56
+    header_h = 58
     sub_h = 22
     pot_h = 44 if pot else 0
     height = header_h + 10 + len(subs) * sub_h + (10 + pot_h if pot else 10)
     painter = Painter(width, height, scale)
     painter.body()
     tier_fg, tier_bg = _ART_TIER_COLORS.get(art.get("tierId", "mid"), _ART_TIER_COLORS["mid"])
-    # Header: large CV score + tier badge + Akasha RV% badge
+    # Header row 1: prominent RV% + CV together
+    rv_txt = f"{art.get('rvUseful', 0)}% RV"
+    painter.text(pad, 20, rv_txt, "bold", 16.5, tier_fg)
     cv_txt = f"{art.get('cv', 0):.1f} CV"
-    painter.text(pad, 20, cv_txt, "bold", 17.5, tier_fg)
+    painter.text(width - pad, 20, cv_txt, "bold", 14.5, GOLD, "rm")
+    # Header row 2: Tier pill + level/rarity
+    tier_lbl = tr(art.get("tier", ""))
+    tw = painter.width_of(tier_lbl, "bold", 10.5) + 16
+    painter.draw.rounded_rectangle(painter.box(pad, 35, pad + tw, 53), painter.px(7), fill=tier_bg)
+    painter.text(pad + tw / 2, 44, tier_lbl, "bold", 10.5, tier_fg, "mm")
     lvl_txt = f"+{art.get('level', 20)} · {art.get('rarity', 5)}★"
-    painter.text(width - pad, 20, lvl_txt, "semi", 11.5, SOFT, "rm")
-    # Tier + RV pills on row 2 of header
-    tier_lbl = art.get("tier", "")
-    tw = painter.width_of(tier_lbl, "bold", 10.5) + 14
-    painter.draw.rounded_rectangle(painter.box(pad, 34, pad + tw, 52), painter.px(7), fill=tier_bg)
-    painter.text(pad + tw / 2, 43, tier_lbl, "bold", 10.5, tier_fg, "mm")
-    rv_lbl = f"{art.get('rvUseful', 0)}% RV"
-    rw = painter.width_of(rv_lbl, "bold", 10.5) + 14
-    painter.draw.rounded_rectangle(painter.box(width - pad - rw, 34, width - pad, 52), painter.px(7), fill=(62, 54, 36, 235))
-    painter.text(width - pad - rw / 2, 43, rv_lbl, "bold", 10.5, GOLD, "mm")
+    painter.text(width - pad, 44, lvl_txt, "semi", 11, SOFT, "rm")
     painter.draw.line((*painter.at(pad, header_h + 2), *painter.at(width - pad, header_h + 2)), fill=LINE, width=max(painter.px(1), 1))
     # Substat rows with individual RV%
     y = header_h + 10
@@ -537,7 +534,7 @@ def render_artifact_card(art, scale):
         y += 4
         painter.draw.line((*painter.at(pad, y), *painter.at(width - pad, y)), fill=LINE, width=max(painter.px(1), 1))
         y += 8
-        verdict = pot.get("verdict", "")
+        verdict = tr(pot.get("verdict", ""))
         v_col = (104, 224, 184, 255) if pot.get("verdictId") == "must" else (GOLD if pot.get("verdictId") == "try" else SOFT)
         painter.text(pad, y + 8, f"+20: {verdict}", "bold", 11.5, v_col)
         painter.text(pad, y + 25, f"Avg {pot.get('avgCv', 0):.1f} CV · Max {pot.get('maxCv', 0):.1f} CV", "regular", 11, SOFT)

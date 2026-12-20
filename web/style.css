@@ -374,9 +374,8 @@ body.panel-closed .builds-stage { padding-left: 56px; }
 .ak-art-main { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ak-art-badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .cv-badge { padding: 2px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.cv-unicorn { background: rgba(126, 232, 255, .22); color: #7ee8ff; }
-.cv-god { background: rgba(255, 196, 77, .24); color: #ffd166; }
-.cv-great { background: rgba(182, 124, 255, .22); color: #d3a6ff; }
+.cv-god { background: rgba(126, 232, 255, .22); color: #7ee8ff; }
+.cv-great { background: rgba(255, 196, 77, .24); color: #ffd166; }
 .cv-good { background: rgba(82, 196, 160, .2); color: #67e0b8; }
 .cv-mid { background: rgba(255, 255, 255, .09); color: #cfd5e0; }
 .cv-low { background: rgba(255, 255, 255, .05); color: var(--muted); }
